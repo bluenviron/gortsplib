@@ -89,12 +89,12 @@ func (h *Authorization) Unmarshal(v base.HeaderValue) error {
 			return fmt.Errorf("invalid value")
 		}
 
-		tmp2 := strings.Split(string(tmp), ":")
-		if len(tmp2) != 2 {
+		credentials := strings.SplitN(string(tmp), ":", 2)
+		if len(credentials) != 2 {
 			return fmt.Errorf("invalid value")
 		}
 
-		h.Username, h.BasicPass = tmp2[0], tmp2[1]
+		h.Username, h.BasicPass = credentials[0], credentials[1]
 	} else { // digest
 		kvs, err := keyValParse(v0, ',')
 		if err != nil {
