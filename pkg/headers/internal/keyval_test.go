@@ -1,9 +1,11 @@
-package headers
+package internal_test
 
 import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/bluenviron/gortsplib/v5/pkg/headers/internal"
 )
 
 var casesKeyVal = []struct {
@@ -80,7 +82,7 @@ var casesKeyVal = []struct {
 func TestKeyValParse(t *testing.T) {
 	for _, ca := range casesKeyVal {
 		t.Run(ca.name, func(t *testing.T) {
-			kvs, err := keyValParse(ca.s, ',')
+			kvs, err := internal.KeyValParse(ca.s, ',')
 			require.NoError(t, err)
 			require.Equal(t, ca.kvs, kvs)
 		})
@@ -93,6 +95,6 @@ func FuzzKeyValParse(f *testing.F) {
 	}
 
 	f.Fuzz(func(_ *testing.T, b string) {
-		keyValParse(b, ',') //nolint:errcheck
+		internal.KeyValParse(b, ',') //nolint:errcheck
 	})
 }

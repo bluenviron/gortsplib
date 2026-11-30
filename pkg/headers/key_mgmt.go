@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
+	"github.com/bluenviron/gortsplib/v5/pkg/headers/internal"
 	"github.com/bluenviron/gortsplib/v5/pkg/mikey"
 )
 
@@ -24,7 +25,7 @@ func (h *KeyMgmt) Unmarshal(v base.HeaderValue) error {
 		return fmt.Errorf("value provided multiple times (%v)", v)
 	}
 
-	kvs, err := keyValParse(v[0], ';')
+	kvs, err := internal.KeyValParse(v[0], ';')
 	if err != nil {
 		return err
 	}

@@ -1,4 +1,5 @@
-package headers
+// Package internal contains shared RTSP header parsing helpers.
+package internal
 
 import (
 	"fmt"
@@ -37,7 +38,8 @@ func readValue(origstr string, str string, separator byte) (string, string, erro
 	}
 }
 
-func keyValParse(str string, separator byte) (map[string]string, error) {
+// KeyValParse parses a separator-delimited list of key-value pairs.
+func KeyValParse(str string, separator byte) (map[string]string, error) {
 	ret := make(map[string]string)
 	origstr := str
 

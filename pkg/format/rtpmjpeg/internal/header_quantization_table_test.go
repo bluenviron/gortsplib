@@ -1,21 +1,23 @@
-package rtpmjpeg
+package internal_test
 
 import (
 	"bytes"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpmjpeg/internal"
 )
 
 var casesQuantizationTable = []struct {
 	name string
 	enc  []byte
-	dec  headerQuantizationTable
+	dec  internal.HeaderQuantizationTable
 }{
 	{
 		"base",
 		append([]byte{0x1, 0x0, 0x0, 0x80}, bytes.Repeat([]byte{0x01, 0x02, 0x03, 0x04}, 128/4)...),
-		headerQuantizationTable{
+		internal.HeaderQuantizationTable{
 			MBZ:       1,
 			Precision: 0,
 			Tables: [][]byte{
@@ -29,8 +31,8 @@ var casesQuantizationTable = []struct {
 func TestHeaderQuantizationTableUnmarshal(t *testing.T) {
 	for _, ca := range casesQuantizationTable {
 		t.Run(ca.name, func(t *testing.T) {
-			var h headerQuantizationTable
-			_, err := h.unmarshal(ca.enc)
+			var h internal.HeaderQuantizationTable
+			_, err := h.Unmarshal(ca.enc)
 			require.NoError(t, err)
 			require.Equal(t, ca.dec, h)
 		})
@@ -39,20 +41,20 @@ func TestHeaderQuantizationTableUnmarshal(t *testing.T) {
 
 func TestHeaderQuantizationTableUnmarshalErrors(t *testing.T) {
 	for _, length := range []int{64, 192, 256} {
-		var h headerQuantizationTable
-		_, err := h.unmarshal([]byte{0, 0, byte(length >> 8), byte(length)})
+		var h internal.HeaderQuantizationTable
+		_, err := h.Unmarshal([]byte{0, 0, byte(length >> 8), byte(length)})
 		require.ErrorContains(t, err, "table length")
 	}
 
-	var h headerQuantizationTable
-	_, err := h.unmarshal(append([]byte{0, 0, 0, 128}, bytes.Repeat([]byte{1}, 127)...))
+	var h internal.HeaderQuantizationTable
+	_, err := h.Unmarshal(append([]byte{0, 0, 0, 128}, bytes.Repeat([]byte{1}, 127)...))
 	require.ErrorContains(t, err, "buffer is too short")
 }
 
 func TestHeaderQuantizationTableMarshal(t *testing.T) {
 	for _, ca := range casesQuantizationTable {
 		t.Run(ca.name, func(t *testing.T) {
-			buf := ca.dec.marshal(nil)
+			buf := ca.dec.Marshal(nil)
 			require.Equal(t, ca.enc, buf)
 		})
 	}

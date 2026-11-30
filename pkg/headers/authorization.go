@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
+	"github.com/bluenviron/gortsplib/v5/pkg/headers/internal"
 )
 
 // Authorization is an Authorization header.
@@ -96,7 +97,7 @@ func (h *Authorization) Unmarshal(v base.HeaderValue) error {
 
 		h.Username, h.BasicPass = credentials[0], credentials[1]
 	} else { // digest
-		kvs, err := keyValParse(v0, ',')
+		kvs, err := internal.KeyValParse(v0, ',')
 		if err != nil {
 			return err
 		}

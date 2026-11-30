@@ -6,6 +6,8 @@ import (
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/jpeg"
 	"github.com/pion/rtp"
+
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpmjpeg/internal"
 )
 
 // ErrMorePacketsNeeded is returned when more packets are needed.
@@ -164,8 +166,8 @@ type Decoder struct {
 	firstPacketReceived bool
 	fragments           [][]byte
 	fragmentsSize       int
-	firstJpegHeader     *headerJPEG
-	firstRestartHeader  *headerRestartMarker
+	firstJpegHeader     *internal.HeaderJPEG
+	firstRestartHeader  *internal.HeaderRestartMarker
 	quantizationTables  [][]byte
 }
 
@@ -184,22 +186,19 @@ func (d *Decoder) resetFragments() {
 func (d *Decoder) Decode(pkt *rtp.Packet) ([]byte, error) {
 	byts := pkt.Payload
 
-	var jh headerJPEG
-	n, err := jh.unmarshal(byts)
+	var jh internal.HeaderJPEG
+	n, err := jh.Unmarshal(byts)
 	if err != nil {
 		return nil, err
 	}
 	byts = byts[n:]
 
-	var restartHeader *headerRestartMarker
+	var restartHeader *internal.HeaderRestartMarker
 	if jh.Type >= 64 {
-		restartHeader = &headerRestartMarker{}
-		n, err = restartHeader.unmarshal(byts)
+		restartHeader = &internal.HeaderRestartMarker{}
+		n, err = restartHeader.Unmarshal(byts)
 		if err != nil {
 			return nil, err
-		}
-		if restartHeader.Interval == 0 {
-			return nil, fmt.Errorf("restart interval must not be zero")
 		}
 		byts = byts[n:]
 	}
@@ -209,8 +208,8 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([]byte, error) {
 		d.firstPacketReceived = true
 
 		if jh.Quantization >= 128 {
-			var hqt headerQuantizationTable
-			n, err = hqt.unmarshal(byts)
+			var hqt internal.HeaderQuantizationTable
+			n, err = hqt.Unmarshal(byts)
 			if err != nil {
 				return nil, err
 			}

@@ -1,16 +1,18 @@
-package rtpmjpeg
+package internal
 
 import (
 	"fmt"
 )
 
-type headerQuantizationTable struct {
+// HeaderQuantizationTable is the RTP/JPEG quantization table header.
+type HeaderQuantizationTable struct {
 	MBZ       uint8
 	Precision uint8
 	Tables    [][]byte
 }
 
-func (h *headerQuantizationTable) unmarshal(byts []byte) (int, error) {
+// Unmarshal decodes the header and returns the number of bytes read.
+func (h *HeaderQuantizationTable) Unmarshal(byts []byte) (int, error) {
 	if len(byts) < 4 {
 		return 0, fmt.Errorf("buffer is too short")
 	}
@@ -42,7 +44,8 @@ func (h *headerQuantizationTable) unmarshal(byts []byte) (int, error) {
 	return 4 + length, nil
 }
 
-func (h headerQuantizationTable) marshal(byts []byte) []byte {
+// Marshal appends the header to byts.
+func (h HeaderQuantizationTable) Marshal(byts []byte) []byte {
 	byts = append(byts, h.MBZ)
 	byts = append(byts, h.Precision)
 

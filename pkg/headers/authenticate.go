@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
+	"github.com/bluenviron/gortsplib/v5/pkg/headers/internal"
 )
 
 // AuthMethod is an authentication method.
@@ -96,7 +97,7 @@ func (h *Authenticate) Unmarshal(v base.HeaderValue) error {
 	}
 
 	if h.Method == AuthMethodBasic {
-		kvs, err := keyValParse(v0, ',')
+		kvs, err := internal.KeyValParse(v0, ',')
 		if err != nil {
 			return err
 		}
@@ -114,7 +115,7 @@ func (h *Authenticate) Unmarshal(v base.HeaderValue) error {
 			return fmt.Errorf("realm is missing")
 		}
 	} else { // digest
-		kvs, err := keyValParse(v0, ',')
+		kvs, err := internal.KeyValParse(v0, ',')
 		if err != nil {
 			return err
 		}

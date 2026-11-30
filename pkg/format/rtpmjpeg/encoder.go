@@ -6,6 +6,8 @@ import (
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/jpeg"
 	"github.com/pion/rtp"
+
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpmjpeg/internal"
 )
 
 const (
@@ -154,7 +156,7 @@ outer:
 		return nil, fmt.Errorf("chrominance quantization table %d is missing", tableIDs[1])
 	}
 
-	jh := headerJPEG{
+	jh := internal.HeaderJPEG{
 		TypeSpecific: 0,
 		Type:         sof.Type,
 		Quantization: 255,
@@ -177,21 +179,21 @@ outer:
 		var buf []byte
 
 		jh.FragmentOffset = uint32(offset)
-		buf = jh.marshal(buf)
+		buf = jh.Marshal(buf)
 
 		if dri != nil {
-			buf = headerRestartMarker{
+			buf = internal.HeaderRestartMarker{
 				Interval: dri.Interval,
 				Count:    0xFFFF,
-			}.marshal(buf)
+			}.Marshal(buf)
 		}
 
 		if first {
 			first = false
 
-			buf = (headerQuantizationTable{
+			buf = (internal.HeaderQuantizationTable{
 				Tables: [][]byte{lumaTable, chromaTable},
-			}).marshal(buf)
+			}).Marshal(buf)
 		}
 
 		remaining := e.PayloadMaxSize - len(buf)
