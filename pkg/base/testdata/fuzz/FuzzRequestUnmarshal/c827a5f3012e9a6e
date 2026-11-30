@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("OPTIONS * RTSP/1.0\r\nrtp-info: 0\r\nwww-authenticate: 0\r\nkeymgmt: 0\r\n\r\n")

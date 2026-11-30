@@ -1,10 +1,12 @@
-package rtpmjpeg
+// Package internal contains the RTP/JPEG payload headers defined in RFC 2435.
+package internal
 
 import (
 	"fmt"
 )
 
-type headerJPEG struct {
+// HeaderJPEG is the main RTP/JPEG header.
+type HeaderJPEG struct {
 	TypeSpecific   uint8
 	FragmentOffset uint32
 	Type           uint8
@@ -13,7 +15,8 @@ type headerJPEG struct {
 	Height         int
 }
 
-func (h *headerJPEG) unmarshal(byts []byte) (int, error) {
+// Unmarshal decodes the header and returns the number of bytes read.
+func (h *HeaderJPEG) Unmarshal(byts []byte) (int, error) {
 	if len(byts) < 8 {
 		return 0, fmt.Errorf("buffer is too short")
 	}
@@ -39,7 +42,8 @@ func (h *headerJPEG) unmarshal(byts []byte) (int, error) {
 	return 8, nil
 }
 
-func (h headerJPEG) marshal(byts []byte) []byte {
+// Marshal appends the header to byts.
+func (h HeaderJPEG) Marshal(byts []byte) []byte {
 	byts = append(byts, h.TypeSpecific)
 	byts = append(byts, []byte{byte(h.FragmentOffset >> 16), byte(h.FragmentOffset >> 8), byte(h.FragmentOffset)}...)
 	byts = append(byts, h.Type)
