@@ -67,19 +67,21 @@ type ServerConn struct {
 	nconn  net.Conn
 	tunnel Tunnel
 
-	ctx              context.Context
-	ctxCancel        func()
-	propsMutex       sync.RWMutex
-	userData         any
-	remoteAddr       *net.TCPAddr
-	bc               *bytecounter.ByteCounter
-	conn             *conn.Conn
-	session          *ServerSession
-	authNonce        string
-	httpReadBuf      *bufio.Reader
-	httpReadTunnelID string
+	ctx          context.Context
+	ctxCancel    func()
+	propsMutex   sync.RWMutex
+	userData     any
+	remoteAddr   *net.TCPAddr
+	bc           *bytecounter.ByteCounter
+	conn         *conn.Conn
+	session      *ServerSession
+	authNonce    string
+	httpBuf      *bufio.Reader
+	httpTunnelID string
+	httpIsPOST   bool
 
 	// in
+	chHTTPOK        chan struct{}
 	chRequest       chan readReq
 	chReadError     chan error
 	chRemoveSession chan *ServerSession
