@@ -155,7 +155,9 @@ func (e *Encoder) writeFragmentationUnits(nalu []byte, marker bool) ([]*rtp.Pack
 	le := len(nalu) - 2
 	packetCount := packetCount(avail, le)
 
+	packets := make([]rtp.Packet, packetCount)
 	ret := make([]*rtp.Packet, packetCount)
+	buf := make([]byte, 3*packetCount+le)
 
 	head := nalu[:2]
 	nalu = nalu[2:]
@@ -169,14 +171,15 @@ func (e *Encoder) writeFragmentationUnits(nalu []byte, marker bool) ([]*rtp.Pack
 			end = 1
 		}
 
-		data := make([]byte, 3+le)
+		data := buf[: 3+le : 3+le]
+		buf = buf[3+le:]
 		data[0] = head[0]&0b10000001 | 49<<1
 		data[1] = head[1]
 		data[2] = (start << 7) | (end << 6) | (head[0]>>1)&0b111111
 		copy(data[3:], nalu)
 		nalu = nalu[le:]
 
-		ret[i] = &rtp.Packet{
+		packets[i] = rtp.Packet{
 			Header: rtp.Header{
 				Version:        rtpVersion,
 				PayloadType:    e.PayloadType,
@@ -186,6 +189,7 @@ func (e *Encoder) writeFragmentationUnits(nalu []byte, marker bool) ([]*rtp.Pack
 			},
 			Payload: data,
 		}
+		ret[i] = &packets[i]
 
 		e.sequenceNumber++
 		start = 0

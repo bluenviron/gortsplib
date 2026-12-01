@@ -3,6 +3,7 @@ package rtpmjpeg_test
 import (
 	"bytes"
 	"encoding/binary"
+	"strconv"
 	"testing"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/jpeg"
@@ -813,4 +814,53 @@ func TestEncodeRandomInitialState(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, nil, e.SSRC)
 	require.NotEqual(t, nil, e.InitialSequenceNumber)
+}
+
+func BenchmarkEncodeLargeImage(b *testing.B) {
+	for _, size := range []int{20000, 200000} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			image := append(append([]byte(nil), cases[0].image...), bytes.Repeat([]byte{0x01}, size)...)
+
+			e := &rtpmjpeg.Encoder{}
+			err := e.Init()
+			require.NoError(b, err)
+
+			b.ReportAllocs()
+			b.SetBytes(int64(size))
+			b.ResetTimer()
+
+			for i := 0; i < b.N; i++ {
+				_, err = e.Encode(image)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestEncodePayloadsAreIndependent(t *testing.T) {
+	for _, size := range []int{10, 1300, 3000, 50000} {
+		image := append(append([]byte(nil), cases[0].image...), bytes.Repeat([]byte{0x01}, size)...)
+
+		e := &rtpmjpeg.Encoder{}
+		err := e.Init()
+		require.NoError(t, err)
+
+		pkts, err := e.Encode(image)
+		require.NoError(t, err)
+
+		var before [][]byte
+		for _, pkt := range pkts {
+			before = append(before, append([]byte(nil), pkt.Payload...))
+		}
+
+		for _, pkt := range pkts {
+			_ = append(pkt.Payload, 0xff, 0xff, 0xff)
+		}
+
+		for i, pkt := range pkts {
+			require.Equal(t, before[i], pkt.Payload)
+		}
+	}
 }
