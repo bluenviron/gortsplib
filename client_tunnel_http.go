@@ -29,8 +29,17 @@ func (c *clientTunnelHTTP) Read(p []byte) (n int, err error) {
 	return c.readBuf.Read(p)
 }
 
-func (c *clientTunnelHTTP) Write(p []byte) (n int, err error) {
-	return c.writeChan.Write([]byte(base64.StdEncoding.EncodeToString(p)))
+func (c *clientTunnelHTTP) Write(p []byte) (int, error) {
+	encoded := base64.StdEncoding.AppendEncode(nil, p)
+	n, err := c.writeChan.Write(encoded)
+	if n == len(encoded) {
+		return len(p), err
+	}
+
+	if err == nil {
+		err = io.ErrShortWrite
+	}
+	return base64.StdEncoding.DecodedLen(n), err
 }
 
 func (c *clientTunnelHTTP) Close() error {
