@@ -25,6 +25,21 @@ func randUint32() (uint32, error) {
 	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]), nil
 }
 
+func packetCount(payloadMaxSize, headerSize, quantizationHeaderSize, dataSize int) int {
+	firstCapacity := payloadMaxSize - headerSize - quantizationHeaderSize
+	if dataSize <= firstCapacity {
+		return 1
+	}
+
+	otherCapacity := payloadMaxSize - headerSize
+	rest := dataSize - firstCapacity
+	n := rest / otherCapacity
+	if rest%otherCapacity != 0 {
+		n++
+	}
+	return 1 + n
+}
+
 // Encoder is a RTP/M-JPEG encoder.
 // Specification: RFC2435
 type Encoder struct {
@@ -171,12 +186,23 @@ outer:
 		jh.Type += 64
 	}
 
-	first := true
-	offset := 0
-	var ret []*rtp.Packet
+	headerSize := len(jh.Marshal(nil))
+	if dri != nil {
+		headerSize += len(internal.HeaderRestartMarker{}.Marshal(nil))
+	}
+	quantizationHeader := internal.HeaderQuantizationTable{
+		Tables: [][]byte{lumaTable, chromaTable},
+	}
+	quantizationHeaderSize := len(quantizationHeader.Marshal(nil))
 
-	for {
-		var buf []byte
+	packetCount := packetCount(e.PayloadMaxSize, headerSize, quantizationHeaderSize, len(data))
+	packets := make([]rtp.Packet, packetCount)
+	ret := make([]*rtp.Packet, packetCount)
+	buf := make([]byte, 0, len(data)+packetCount*headerSize+quantizationHeaderSize)
+	offset := 0
+
+	for i := range ret {
+		start := len(buf)
 
 		jh.FragmentOffset = uint32(offset)
 		buf = jh.Marshal(buf)
@@ -188,39 +214,28 @@ outer:
 			}.Marshal(buf)
 		}
 
-		if first {
-			first = false
-
-			buf = (internal.HeaderQuantizationTable{
-				Tables: [][]byte{lumaTable, chromaTable},
-			}).Marshal(buf)
+		if i == 0 {
+			buf = quantizationHeader.Marshal(buf)
 		}
 
-		remaining := e.PayloadMaxSize - len(buf)
-		ldata := len(data)
-		if remaining > ldata {
-			remaining = ldata
-		}
+		remaining := min(e.PayloadMaxSize-(len(buf)-start), len(data))
 
 		buf = append(buf, data[:remaining]...)
 		data = data[remaining:]
 		offset += remaining
 
-		ret = append(ret, &rtp.Packet{
+		packets[i] = rtp.Packet{
 			Header: rtp.Header{
 				Version:        rtpVersion,
 				PayloadType:    payloadType,
 				SequenceNumber: e.sequenceNumber,
 				SSRC:           *e.SSRC,
-				Marker:         len(data) == 0,
+				Marker:         i == packetCount-1,
 			},
-			Payload: buf,
-		})
-		e.sequenceNumber++
-
-		if len(data) == 0 {
-			break
+			Payload: buf[start:len(buf):len(buf)],
 		}
+		ret[i] = &packets[i]
+		e.sequenceNumber++
 	}
 
 	return ret, nil
