@@ -146,7 +146,7 @@ func newClientTunnelHTTP(
 		URL:    requestURL,
 		Host:   addr,
 		Header: http.Header{
-			"X-Sessioncookie": []string{tunnelID},
+			"x-sessioncookie": []string{tunnelID},
 			"Accept":          []string{"application/x-rtsp-tunnelled"},
 		},
 	})
@@ -207,7 +207,7 @@ func newClientTunnelHTTP(
 		URL:    clientTunnelHTTPRequestURL(u),
 		Host:   addr,
 		Header: http.Header{
-			"X-Sessioncookie": []string{tunnelID},
+			"x-sessioncookie": []string{tunnelID},
 			"Content-Type":    []string{"application/x-rtsp-tunnelled"},
 			"Content-Length":  []string{"30000"},
 		},
