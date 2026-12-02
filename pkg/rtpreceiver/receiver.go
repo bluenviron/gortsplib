@@ -85,6 +85,10 @@ func (rr *Receiver) Initialize() error {
 		rr.TimeNow = time.Now
 	}
 
+	if rr.BufferSize&(rr.BufferSize-1) != 0 {
+		return fmt.Errorf("BufferSize must be a power of two")
+	}
+
 	if rr.UnrealiableTransport {
 		rr.buffer = make([]*rtp.Packet, rr.BufferSize)
 	}
