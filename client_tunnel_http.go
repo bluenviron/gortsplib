@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -246,10 +247,18 @@ func writeClientTunnelHTTPRequest(
 		return fmt.Errorf("HTTP request has no URL")
 	}
 
+	// replace X-Sessioncookie with x-sessioncookie to provide Live555 compatibility
+	wireHeader := req.Header
+	if values, ok := wireHeader["X-Sessioncookie"]; ok {
+		wireHeader = maps.Clone(wireHeader)
+		delete(wireHeader, "X-Sessioncookie")
+		wireHeader["x-sessioncookie"] = values
+	}
+
 	var buf bytes.Buffer
 	buf.WriteString(req.Method + " " + req.URL.RequestURI() + " HTTP/1.1\r\n")
 	buf.WriteString("Host: " + req.Host + "\r\n")
-	req.Header.Write(&buf) //nolint:errcheck
+	wireHeader.Write(&buf) //nolint:errcheck
 	buf.WriteString("\r\n")
 
 	_, err := w.Write(buf.Bytes())
