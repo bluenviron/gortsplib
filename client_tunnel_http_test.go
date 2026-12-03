@@ -1,9 +1,12 @@
 package gortsplib
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -80,4 +83,52 @@ func TestClientTunnelHTTPRequestURL(t *testing.T) {
 			require.Equal(t, testCase.expectedTarget, clientTunnelHTTPRequestURL(testCase.streamURL).RequestURI())
 		})
 	}
+}
+
+func readClientTunnelHTTPHeader(t *testing.T, c net.Conn) string {
+	t.Helper()
+
+	var buf []byte
+	b := make([]byte, 1)
+	for !strings.HasSuffix(string(buf), "\r\n\r\n") {
+		_, err := c.Read(b)
+		require.NoError(t, err)
+		buf = append(buf, b[0])
+	}
+	return string(buf)
+}
+
+func TestClientTunnelHTTPSessionCookieLowercase(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer l.Close()
+
+	serverDone := make(chan struct{})
+	defer func() { <-serverDone }()
+
+	go func() {
+		defer close(serverDone)
+
+		nconn1, err2 := l.Accept()
+		require.NoError(t, err2)
+		defer nconn1.Close()
+
+		// LIVE555 accepts the session cookie only in lowercase.
+		require.Contains(t, readClientTunnelHTTPHeader(t, nconn1), "\r\nx-sessioncookie: ")
+
+		_, err2 = nconn1.Write([]byte("HTTP/1.1 200 OK\r\n" +
+			"Content-Type: application/x-rtsp-tunnelled\r\n\r\n"))
+		require.NoError(t, err2)
+
+		nconn2, err2 := l.Accept()
+		require.NoError(t, err2)
+		defer nconn2.Close()
+
+		require.Contains(t, readClientTunnelHTTPHeader(t, nconn2), "\r\nx-sessioncookie: ")
+	}()
+
+	c, err := newClientTunnelHTTP(context.Background(), l.Addr().String(), false, nil,
+		(&net.Dialer{}).DialContext, nil, nil, func(*http.Request) {})
+	require.NoError(t, err)
+	c.Close()
 }
