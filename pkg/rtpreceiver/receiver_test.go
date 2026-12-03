@@ -20,6 +20,37 @@ func TestErrorInvalidPeriod(t *testing.T) {
 	require.EqualError(t, err, "invalid Period")
 }
 
+func TestBufferSize(t *testing.T) {
+	for _, ca := range []struct {
+		name       string
+		bufferSize int
+		invalid    bool
+	}{
+		{name: "default"},
+		{name: "one", bufferSize: 1},
+		{name: "power of two", bufferSize: 32},
+		{name: "not a power of two", bufferSize: 48, invalid: true},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			rr := &rtpreceiver.Receiver{
+				UnrealiableTransport: true,
+				BufferSize:           ca.bufferSize,
+				Period:               time.Second,
+			}
+			err := rr.Initialize()
+			if err == nil {
+				t.Cleanup(rr.Close)
+			}
+
+			if ca.invalid {
+				require.EqualError(t, err, "BufferSize must be a power of two")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestErrorDifferentSSRC(t *testing.T) {
 	rr := &rtpreceiver.Receiver{
 		ClockRate: 90000,
