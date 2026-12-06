@@ -175,6 +175,29 @@ func TestDecodeErrorCompletePacketTrailingData(t *testing.T) {
 	require.EqualError(t, err, "payload has invalid size")
 }
 
+func TestDecodeErrorHugeAUSize(t *testing.T) {
+	for _, marker := range []bool{true, false} {
+		d := &rtpmpeg4audio.Decoder{
+			SizeLength: 64,
+		}
+		err := d.Init()
+		require.NoError(t, err)
+
+		_, err = d.Decode(&rtp.Packet{
+			Header: rtp.Header{
+				Version:        2,
+				Marker:         marker,
+				PayloadType:    96,
+				SequenceNumber: 100,
+				Timestamp:      90000,
+				SSRC:           0x9dbb7812,
+			},
+			Payload: []byte{0x00, 0x40, 0x80, 0, 0, 0, 0, 0, 0, 0},
+		})
+		require.EqualError(t, err, "access unit size (9223372036854775808) is too big, maximum is 5120")
+	}
+}
+
 func TestDecodeInit(t *testing.T) {
 	d := &rtpmpeg4audio.Decoder{}
 	err := d.Init()

@@ -59,6 +59,11 @@ func readAUHeaders(
 			return nil, fmt.Errorf("invalid data length")
 		}
 
+		if dataLen > mpeg4audio.MaxAccessUnitSize {
+			return nil, fmt.Errorf("access unit size (%d) is too big, maximum is %d",
+				dataLen, mpeg4audio.MaxAccessUnitSize)
+		}
+
 		if i == 0 {
 			if indexLength > 0 {
 				var auIndex uint64
