@@ -204,8 +204,10 @@ func TestDecodeInit(t *testing.T) {
 	require.EqualError(t, err, "invalid AU-size length")
 }
 
-func serializePackets(packets []*rtp.Packet) ([]byte, error) {
-	var buf []byte
+func serializeParamsAndPackets(sizeLength int, indexLength int,
+	indexDeltaLength int, packets []*rtp.Packet,
+) ([]byte, error) {
+	buf := []byte{byte(sizeLength), byte(indexLength), byte(indexDeltaLength)}
 
 	for _, pkt := range packets {
 		buf2, err := pkt.Marshal()
@@ -213,51 +215,96 @@ func serializePackets(packets []*rtp.Packet) ([]byte, error) {
 			return nil, err
 		}
 
-		tmp := make([]byte, 4)
-		binary.LittleEndian.PutUint32(tmp, uint32(len(buf2)))
-		buf = append(buf, tmp...)
+		buf = binary.LittleEndian.AppendUint32(buf, uint32(len(buf2)))
 		buf = append(buf, buf2...)
 	}
 
 	return buf, nil
 }
 
-func unserializePackets(data []byte) ([]*rtp.Packet, error) {
-	var packets []*rtp.Packet
-	buf := data
+func unserializeParamsAndPackets(buf []byte) (int, int, int, []*rtp.Packet, error) {
+	if len(buf) < 3 {
+		return 0, 0, 0, nil, errors.New("not enough bits")
+	}
 
-	for {
+	sizeLength := int(buf[0]) % 65
+	indexLength := int(buf[1]) % 65
+	indexDeltaLength := int(buf[2]) % 65
+	buf = buf[3:]
+
+	var packets []*rtp.Packet
+
+	for len(buf) > 0 {
 		if len(buf) < 4 {
-			return nil, errors.New("not enough bits")
+			return 0, 0, 0, nil, errors.New("not enough bits")
 		}
 
 		size := binary.LittleEndian.Uint32(buf[:4])
 		buf = buf[4:]
 
 		if uint32(len(buf)) < size {
-			return nil, errors.New("not enough bits")
+			return 0, 0, 0, nil, errors.New("not enough bits")
 		}
 
 		var pkt rtp.Packet
 		err := pkt.Unmarshal(buf[:size])
 		if err != nil {
-			return nil, err
+			return 0, 0, 0, nil, err
 		}
 
 		packets = append(packets, &pkt)
 		buf = buf[size:]
+	}
 
-		if len(buf) == 0 {
-			break
+	if len(packets) == 0 {
+		return 0, 0, 0, nil, errors.New("no packets")
+	}
+
+	return sizeLength, indexLength, indexDeltaLength, packets, nil
+}
+
+func adtsFuzzSeeds() [][]*rtp.Packet {
+	adtsFrame := []byte{0xff, 0xf1, 0x4c, 0x80, 0x1, 0x3f, 0xfc, 0xaa, 0xbb}
+
+	newPacket := func(seqNum uint16, payload []byte) *rtp.Packet {
+		return &rtp.Packet{
+			Header: rtp.Header{
+				Version:        2,
+				Marker:         true,
+				PayloadType:    96,
+				SequenceNumber: seqNum,
+				SSRC:           0x9dbb7812,
+			},
+			Payload: payload,
 		}
 	}
 
-	return packets, nil
+	firstPacket := newPacket(1, append([]byte{0x00, 0x10, 0x00, byte(len(adtsFrame) << 3)}, adtsFrame...))
+
+	twoAUs := []byte{0x00, 0x20, 0x00, 0x02 << 3, 0x00, 0x02 << 3, 0xaa, 0xbb, 0xcc, 0xdd}
+
+	notADTS := []byte{0x00, 0x10, 0x00, 0x02 << 3, 0xaa, 0xbb}
+
+	twoADTSFrames := append([]byte{0x00, 0x10, 0x00, byte(len(adtsFrame) * 2 << 3)}, append(adtsFrame, adtsFrame...)...)
+
+	return [][]*rtp.Packet{
+		{firstPacket, newPacket(2, twoAUs)},
+		{firstPacket, newPacket(2, notADTS)},
+		{firstPacket, newPacket(2, twoADTSFrames)},
+	}
 }
 
 func FuzzDecoder(f *testing.F) {
 	for _, ca := range cases {
-		buf, err := serializePackets(ca.pkts)
+		buf, err := serializeParamsAndPackets(ca.sizeLength, ca.indexLength, ca.indexDeltaLength, ca.pkts)
+		if err != nil {
+			panic(err)
+		}
+		f.Add(buf)
+	}
+
+	for _, ca := range adtsFuzzSeeds() {
+		buf, err := serializeParamsAndPackets(13, 3, 3, ca)
 		if err != nil {
 			panic(err)
 		}
@@ -265,19 +312,22 @@ func FuzzDecoder(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, buf []byte) {
-		packets, err := unserializePackets(buf)
+		sizeLength, indexLength, indexDeltaLength, packets, err := unserializeParamsAndPackets(buf)
 		if err != nil {
 			t.Skip()
 			return
 		}
 
 		d := &rtpmpeg4audio.Decoder{
-			SizeLength:       13,
-			IndexLength:      3,
-			IndexDeltaLength: 3,
+			SizeLength:       sizeLength,
+			IndexLength:      indexLength,
+			IndexDeltaLength: indexDeltaLength,
 		}
 		err = d.Init()
-		require.NoError(t, err)
+		if err != nil {
+			t.Skip()
+			return
+		}
 
 		for _, pkt := range packets {
 			var aus [][]byte
@@ -293,9 +343,9 @@ func FuzzDecoder(f *testing.F) {
 			}
 
 			e := &rtpmpeg4audio.Encoder{
-				SizeLength:            13,
-				IndexLength:           3,
-				IndexDeltaLength:      3,
+				SizeLength:            sizeLength,
+				IndexLength:           indexLength,
+				IndexDeltaLength:      indexDeltaLength,
 				SSRC:                  new(uint32(12321)),
 				InitialSequenceNumber: new(uint16(45432)),
 			}
