@@ -28,8 +28,8 @@ func ParseURL(s string) (*URL, error) {
 		return nil, err
 	}
 
-	if u.Host == "" {
-		return nil, fmt.Errorf("URLs without host are not supported")
+	if u.Hostname() == "" {
+		return nil, fmt.Errorf("URLs without hostnames are not supported")
 	}
 
 	if u.Fragment != "" {

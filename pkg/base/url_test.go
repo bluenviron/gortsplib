@@ -66,7 +66,12 @@ func TestURLParseErrors(t *testing.T) {
 		{
 			"missing host",
 			"rtsp:///path",
-			"URLs without host are not supported",
+			"URLs without hostnames are not supported",
+		},
+		{
+			"missing hostname with port",
+			"rtsp://:8554/path",
+			"URLs without hostnames are not supported",
 		},
 		{
 			"missing slashes",
