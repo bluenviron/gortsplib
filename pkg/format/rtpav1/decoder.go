@@ -135,6 +135,7 @@ func (d *Decoder) decodeOBUs(pkt *rtp.Packet) ([][]byte, error) {
 		obus[0] = joinFragments(d.fragments, d.fragmentsSize)
 		d.resetFragments()
 	} else {
+		d.resetFragments()
 		d.firstPacketReceived = true
 	}
 

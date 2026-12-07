@@ -436,3 +436,29 @@ func FuzzDecoder(f *testing.F) {
 		}
 	})
 }
+
+func TestDecodeReplacementStartDiscardsPreviousFragments(t *testing.T) {
+	d := &rtpav1.Decoder{}
+	err := d.Init()
+	require.NoError(t, err)
+
+	for i, payload := range [][]byte{
+		{0x50, 0xAA},
+		{0x50, 0xBB},
+	} {
+		var tu [][]byte
+		tu, err = d.Decode(&rtp.Packet{
+			Header:  rtp.Header{SequenceNumber: uint16(i)},
+			Payload: payload,
+		})
+		require.Nil(t, tu)
+		require.ErrorIs(t, err, rtpav1.ErrMorePacketsNeeded)
+	}
+
+	tu, err := d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 2, Marker: true},
+		Payload: []byte{0x90, 0xCC},
+	})
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{{0xBB, 0xCC}}, tu)
+}
