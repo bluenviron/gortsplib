@@ -50,18 +50,28 @@ func TestURLParseErrors(t *testing.T) {
 	}{
 		{
 			"invalid",
-			":testing",
-			"parse \":testing\": missing protocol scheme",
+			"rtsp://[invalid",
+			"parse \"rtsp://[invalid\": missing ']' in host",
 		},
 		{
 			"unsupported scheme",
 			"http://testing",
-			"unsupported scheme 'http'",
+			"unsupported scheme",
 		},
 		{
-			"with opaque data",
-			"rtsp:opaque?query",
-			"URLs with opaque data are not supported",
+			"uppercase scheme",
+			"RTSP://testing",
+			"unsupported scheme",
+		},
+		{
+			"missing host",
+			"rtsp:///path",
+			"URLs without host are not supported",
+		},
+		{
+			"missing slashes",
+			"rtsp:testing",
+			"unsupported scheme",
 		},
 		{
 			"with fragment",

@@ -408,6 +408,7 @@ func TestServerPlaySetupErrors(t *testing.T) {
 					Method: base.Setup,
 					URL: &base.URL{
 						Scheme: "rtsp",
+						Host:   "localhost:8554",
 						Path:   "/invalid",
 					},
 					Header: base.Header{
