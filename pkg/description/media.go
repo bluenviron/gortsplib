@@ -281,8 +281,7 @@ func (m Media) URL(contentBase *base.URL) (*base.URL, error) {
 		strURL += "/"
 	}
 
-	ur, _ := base.ParseURL(strURL + m.Control)
-	return ur, nil
+	return base.ParseURL(strURL + m.Control)
 }
 
 // FindFormat finds a certain format among all the formats in the media.

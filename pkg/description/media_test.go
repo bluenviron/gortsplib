@@ -204,6 +204,28 @@ func TestMediaURLError(t *testing.T) {
 	require.EqualError(t, err, "Content-Base header not provided")
 }
 
+func TestMediaURLInvalidRelativeControl(t *testing.T) {
+	for _, ca := range []struct {
+		name    string
+		control string
+	}{
+		{"fragment", "#x"},
+		{"invalid escape", "%zz"},
+		{"control character", "a\x01b"},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			media := &description.Media{
+				Type:    "video",
+				Formats: []format.Format{&format.H264{}},
+				Control: ca.control,
+			}
+			ur, err := media.URL(mustParseURL("rtsp://myuser:mypass@192.168.1.99:554/path"))
+			require.Error(t, err)
+			require.Nil(t, ur)
+		})
+	}
+}
+
 func TestMediaLanguage(t *testing.T) {
 	sd, err := sdpunmarshaler.Unmarshal([]byte("v=0\r\n" +
 		"s= \r\n" +
