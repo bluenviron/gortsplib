@@ -2142,3 +2142,30 @@ func (pc *udpListenerTestPacketConn) ReadFrom(buf []byte) (int, net.Addr, error)
 	}
 	return n, addr, err
 }
+
+func TestClientMissingHostname(t *testing.T) {
+	for _, ca := range []struct {
+		name string
+		host string
+	}{
+		{"empty host", ""},
+		{"port only", ":8554"},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			u, err := base.ParseURL("rtsp://localhost:8554/stream")
+			require.NoError(t, err)
+
+			c := &Client{
+				Scheme: u.Scheme,
+				Host:   ca.host,
+			}
+
+			err = c.Start()
+			require.NoError(t, err)
+			defer c.Close()
+
+			_, err = c.Options(u)
+			require.EqualError(t, err, "missing hostname")
+		})
+	}
+}

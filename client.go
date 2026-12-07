@@ -1221,6 +1221,10 @@ func (c *Client) connOpen(u *base.URL) error {
 		return liberrors.ErrClientUnsupportedScheme{Scheme: c.Scheme}
 	}
 
+	if (&base.URL{Host: c.Host}).Hostname() == "" {
+		return fmt.Errorf("missing hostname")
+	}
+
 	dialCtx, dialCtxCancel := context.WithTimeout(c.ctx, c.ReadTimeout)
 	defer dialCtxCancel()
 

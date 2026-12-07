@@ -4551,9 +4551,7 @@ func TestClientPlaySetupErrorBackChannel(t *testing.T) {
 	require.NoError(t, err)
 	defer c.Close()
 
-	_, err = c.Setup(&base.URL{
-		Path: "baseurl",
-	}, &description.Media{
+	_, err = c.Setup(u, &description.Media{
 		Type:          description.MediaTypeVideo,
 		IsBackChannel: true,
 		Control:       "testcontrol",
