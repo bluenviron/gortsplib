@@ -102,6 +102,11 @@ func (d *Decoder) decodeSlice(pkt *rtp.Packet) ([]byte, error) {
 
 	switch {
 	case b == 1 && e == 1:
+		if len(pkt.Payload) == 4 {
+			d.resetFragments()
+			return nil, fmt.Errorf("empty slice")
+		}
+
 		return pkt.Payload[4:], nil
 
 	case b == 1:
@@ -136,6 +141,11 @@ func (d *Decoder) decodeSlice(pkt *rtp.Packet) ([]byte, error) {
 		if pkt.SequenceNumber != d.fragmentNextSeqNum {
 			d.resetFragments()
 			return nil, fmt.Errorf("discarding frame since a RTP packet is missing")
+		}
+
+		if len(pkt.Payload) == 4 {
+			d.resetFragments()
+			return nil, fmt.Errorf("empty fragment")
 		}
 
 		d.fragments = append(d.fragments, pkt.Payload[4:])

@@ -356,3 +356,25 @@ func FuzzDecoder(f *testing.F) {
 		}
 	})
 }
+
+func TestDecodeErrorEmptyContinuation(t *testing.T) {
+	d := &rtpmpeg4audio.Decoder{
+		SizeLength:       13,
+		IndexLength:      3,
+		IndexDeltaLength: 3,
+	}
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 100, Timestamp: 90000},
+		Payload: []byte{0x00, 0x10, 0x00, 0x50, 0, 1, 2, 3},
+	})
+	require.Equal(t, rtpmpeg4audio.ErrMorePacketsNeeded, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 101, Timestamp: 90000},
+		Payload: []byte{0x00, 0x10, 0x00, 0x50},
+	})
+	require.EqualError(t, err, "empty fragment")
+}

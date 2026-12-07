@@ -876,3 +876,27 @@ func FuzzDecoder(f *testing.F) {
 		}
 	})
 }
+
+func TestDecodeErrorEmptyContinuationFUA(t *testing.T) {
+	d := &rtph264.Decoder{PacketizationMode: 1}
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 1},
+		Payload: []byte{0x7c, 0x85, 0x11},
+	})
+	require.ErrorIs(t, err, rtph264.ErrMorePacketsNeeded)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 2},
+		Payload: []byte{0x7c, 0x05},
+	})
+	require.EqualError(t, err, "invalid FU-A packet (empty fragment)")
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 3},
+		Payload: []byte{0x7c, 0x05, 0x22},
+	})
+	require.EqualError(t, err, "invalid FU-A packet (non-starting)")
+}

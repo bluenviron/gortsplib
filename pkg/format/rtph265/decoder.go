@@ -187,6 +187,11 @@ func (d *Decoder) decodeNALUs(pkt *rtp.Packet) ([][]byte, error) {
 			return nil, fmt.Errorf("discarding frame since a RTP packet is missing")
 		}
 
+		if len(pkt.Payload) == 3 && end != 1 {
+			d.resetFragments()
+			return nil, fmt.Errorf("invalid fragmentation unit (empty fragment)")
+		}
+
 		d.fragmentsSize += len(pkt.Payload[3:])
 
 		if d.fragmentsSize > h265.MaxAccessUnitSize {
