@@ -3,7 +3,7 @@ module github.com/bluenviron/gortsplib/v5
 go 1.26.0
 
 require (
-	github.com/bluenviron/mediacommon/v2 v2.10.1
+	github.com/bluenviron/mediacommon/v2 v2.10.2-0.20261208093140-484d75db9bcc
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/pion/rtcp v1.2.20

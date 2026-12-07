@@ -7,6 +7,10 @@ import (
 	"github.com/pion/rtp"
 )
 
+const (
+	maxUnitSize = 1 * 1024 * 1024
+)
+
 // ErrMorePacketsNeeded is returned when more packets are needed to complete a KLV unit.
 var ErrMorePacketsNeeded = errors.New("need more packets")
 
@@ -126,6 +130,10 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([]byte, error) {
 		if len(payload) >= 17 { // 16 bytes for Universal Label Key + at least 1 byte for length
 			valueLength, lengthSize, err := parseKLVLength(payload[16:])
 			if err == nil {
+				if valueLength > maxUnitSize-16-lengthSize {
+					d.reset()
+					return nil, fmt.Errorf("KLV unit size is too big, maximum is %d", maxUnitSize)
+				}
 				d.expectedSize = 16 + int(lengthSize) + int(valueLength)
 			}
 		}
@@ -136,6 +144,12 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([]byte, error) {
 			// The previous unit was incomplete
 			d.reset()
 			return nil, fmt.Errorf("incomplete KLV unit: timestamp changed from %d to %d", d.currentTimestamp, timestamp)
+		}
+
+		newSize := len(d.buffer) + len(payload)
+		if newSize > maxUnitSize {
+			d.reset()
+			return nil, fmt.Errorf("KLV unit size (%d) is too big, maximum is %d", newSize, maxUnitSize)
 		}
 
 		// Append this packet's payload to the buffer

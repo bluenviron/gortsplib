@@ -498,6 +498,45 @@ func TestDecodeErrorNALUSize(t *testing.T) {
 	require.EqualError(t, err, "NALU size (8388801) is too big, maximum is 8388608")
 }
 
+func TestDecodeErrorNALUSizeDiscardsBufferedAU(t *testing.T) {
+	d := &rtph264.Decoder{PacketizationMode: 1}
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{Timestamp: 1},
+		Payload: []byte{0x65, 0x88},
+	})
+	require.ErrorIs(t, err, rtph264.ErrMorePacketsNeeded)
+
+	seq := uint16(1)
+
+	for i := 0; ; i++ {
+		flags := byte(0)
+		if i == 0 {
+			flags = 0b10000000
+		}
+
+		_, err = d.Decode(&rtp.Packet{
+			Header:  rtp.Header{SequenceNumber: seq, Timestamp: 1},
+			Payload: append([]byte{byte(h264.NALUTypeFUA), flags}, bytes.Repeat([]byte{1}, 1400)...),
+		})
+		seq++
+
+		if !errors.Is(err, rtph264.ErrMorePacketsNeeded) {
+			require.ErrorContains(t, err, "is too big")
+			break
+		}
+	}
+
+	au, err := d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: seq, Timestamp: 1, Marker: true},
+		Payload: []byte{0x41, 0x99},
+	})
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{{0x41, 0x99}}, au)
+}
+
 func TestDecodeErrorNALUCount(t *testing.T) {
 	d := &rtph264.Decoder{PacketizationMode: 1}
 	err := d.Init()
