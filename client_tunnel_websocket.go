@@ -11,6 +11,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/bluenviron/gortsplib/v5/internal/wsreadwriter"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 )
 
@@ -103,8 +104,9 @@ func newClientTunnelWebSocket(
 		return nil, err
 	}
 
-	c.r = &wsReader{wc: c.wconn}
-	c.w = &wsWriter{wc: c.wconn}
+	rw := &wsreadwriter.ReadWriter{Conn: c.wconn}
+	c.r = rw
+	c.w = rw
 
 	return c, nil
 }

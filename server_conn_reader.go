@@ -14,6 +14,7 @@ import (
 	"github.com/bluenviron/mediacommon/v2/pkg/rewindablereader"
 	"github.com/gorilla/websocket"
 
+	"github.com/bluenviron/gortsplib/v5/internal/wsreadwriter"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/conn"
 	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
@@ -207,7 +208,7 @@ func (cr *serverConnReader) handleTunneling(in io.ReadWriter) (io.ReadWriter, er
 			cr.sc.tunnel = TunnelWebSocket
 			cr.sc.propsMutex.Unlock()
 
-			return makeReadWriter(&wsReader{wc: wconn}, &wsWriter{wc: wconn}), nil
+			return &wsreadwriter.ReadWriter{Conn: wconn}, nil
 
 		default:
 			res := http.Response{
