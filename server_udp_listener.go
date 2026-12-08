@@ -9,8 +9,7 @@ import (
 
 	"github.com/bluenviron/gortsplib/v5/internal/udpreaderr"
 	"github.com/bluenviron/gortsplib/v5/pkg/multicast"
-	"github.com/bluenviron/gortsplib/v5/pkg/readbuffer"
-	"github.com/bluenviron/gortsplib/v5/pkg/writebuffer"
+	"github.com/bluenviron/gortsplib/v5/pkg/udpbufsize"
 )
 
 type clientAddr struct {
@@ -113,7 +112,7 @@ func (u *serverUDPListener) initialize() error {
 	}
 
 	if u.readBufferSize != 0 {
-		err := readbuffer.SetReadBuffer(u.pc, u.readBufferSize)
+		err := udpbufsize.SetReadSize(u.pc, u.readBufferSize)
 		if err != nil {
 			u.pc.Close()
 			return err
@@ -125,7 +124,7 @@ func (u *serverUDPListener) initialize() error {
 		if u.multicastEnable {
 			err = u.pc.(multicast.Conn).SetWriteBuffer(u.writeBufferSize)
 		} else {
-			err = writebuffer.SetWriteBuffer(u.pc, u.writeBufferSize)
+			err = udpbufsize.SetWriteSize(u.pc, u.writeBufferSize)
 		}
 		if err != nil {
 			u.pc.Close()

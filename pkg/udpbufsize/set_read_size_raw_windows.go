@@ -1,11 +1,11 @@
-package readbuffer
+package udpbufsize
 
 import (
 	"fmt"
 	"syscall"
 )
 
-func setReadBufferRawInControl(fd uintptr, size int) error {
+func setReadSizeRawInControl(fd uintptr, size int) error {
 	err := syscall.SetsockoptInt(syscall.Handle(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, size)
 	if err != nil {
 		return err

@@ -7,7 +7,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bluenviron/gortsplib/v5/pkg/writebuffer"
+	"github.com/bluenviron/gortsplib/v5/pkg/udpbufsize"
 )
 
 const (
@@ -163,7 +163,7 @@ func (c *singleConn) SetReadBuffer(bytes int) error {
 
 // SetWriteBuffer implements Conn.
 func (c *singleConn) SetWriteBuffer(bytes int) error {
-	return writebuffer.SetWriteBuffer(c, bytes)
+	return udpbufsize.SetWriteSize(c, bytes)
 }
 
 // SyscallConn implements Conn.

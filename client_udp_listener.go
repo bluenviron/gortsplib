@@ -11,8 +11,7 @@ import (
 
 	"github.com/bluenviron/gortsplib/v5/internal/udpreaderr"
 	"github.com/bluenviron/gortsplib/v5/pkg/multicast"
-	"github.com/bluenviron/gortsplib/v5/pkg/readbuffer"
-	"github.com/bluenviron/gortsplib/v5/pkg/writebuffer"
+	"github.com/bluenviron/gortsplib/v5/pkg/udpbufsize"
 )
 
 func randInRange(maxVal int) (int, error) {
@@ -65,7 +64,7 @@ func (u *clientUDPListener) initialize() error {
 	}
 
 	if u.c.UDPReadBufferSize != 0 {
-		err := readbuffer.SetReadBuffer(u.pc, u.c.UDPReadBufferSize)
+		err := udpbufsize.SetReadSize(u.pc, u.c.UDPReadBufferSize)
 		if err != nil {
 			u.pc.Close()
 			return err
@@ -77,7 +76,7 @@ func (u *clientUDPListener) initialize() error {
 		if u.multicast {
 			err = u.pc.(multicast.Conn).SetWriteBuffer(u.c.UDPWriteBufferSize)
 		} else {
-			err = writebuffer.SetWriteBuffer(u.pc, u.c.UDPWriteBufferSize)
+			err = udpbufsize.SetWriteSize(u.pc, u.c.UDPWriteBufferSize)
 		}
 		if err != nil {
 			u.pc.Close()
