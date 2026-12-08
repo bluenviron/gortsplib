@@ -569,6 +569,26 @@ func (ss *ServerSession) destroyWriter() {
 	ss.writerMutex.Unlock()
 }
 
+func (ss *ServerSession) reserveUDPClientPorts(clientPorts *[2]int) error {
+	err := ss.s.udpRTPListener.addClient(ss.author.ip(), clientPorts[0])
+	if err != nil {
+		return liberrors.ErrServerUDPPortsAlreadyInUse{Port: clientPorts[0]}
+	}
+
+	err = ss.s.udpRTCPListener.addClient(ss.author.ip(), clientPorts[1])
+	if err != nil {
+		ss.s.udpRTPListener.removeClient(ss.author.ip(), clientPorts[0])
+		return liberrors.ErrServerUDPPortsAlreadyInUse{Port: clientPorts[1]}
+	}
+
+	return nil
+}
+
+func (ss *ServerSession) releaseUDPClientPorts(clientPorts *[2]int) {
+	ss.s.udpRTPListener.removeClient(ss.author.ip(), clientPorts[0])
+	ss.s.udpRTCPListener.removeClient(ss.author.ip(), clientPorts[1])
+}
+
 func (ss *ServerSession) run() {
 	defer ss.s.wg.Done()
 
@@ -1150,21 +1170,27 @@ func (ss *ServerSession) handleRequestInner(sc *ServerConn, req *base.Request) (
 				Profile:  inTH.Profile,
 			}
 
-			if ss.state == ServerSessionStateInitial {
-				err = stream.readerAdd(ss,
-					inTH.ClientPorts,
-				)
+			if protocol == ProtocolUDP {
+				err = ss.reserveUDPClientPorts(inTH.ClientPorts)
 				if err != nil {
-					ss.setuppedTransport = nil
+					if ss.state == ServerSessionStateInitial {
+						ss.setuppedTransport = nil
+					}
 					ss.propsMutex.Unlock()
 
 					return &base.Response{
 						StatusCode: base.StatusBadRequest,
 					}, err
 				}
-			} else if ss.state == ServerSessionStatePrePlay && protocol == ProtocolUDP {
-				err = stream.readerReserveUDPPort(ss, inTH.ClientPorts[0])
+			}
+
+			if ss.state == ServerSessionStateInitial {
+				err = stream.readerAdd(ss)
 				if err != nil {
+					if protocol == ProtocolUDP {
+						ss.releaseUDPClientPorts(inTH.ClientPorts)
+					}
+					ss.setuppedTransport = nil
 					ss.propsMutex.Unlock()
 
 					return &base.Response{

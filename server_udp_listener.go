@@ -2,6 +2,7 @@ package gortsplib
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strconv"
 	"sync"
@@ -26,6 +27,12 @@ func (p *clientAddr) fill(ip net.IP, port int) {
 	} else {
 		copy(p.ip[:], ip)
 	}
+}
+
+var errClientAddrInUse = errors.New("client address already registered")
+
+func ignoreUDPPacket([]byte) bool {
+	return false
 }
 
 func createUDPListenerMulticastPair(
@@ -201,7 +208,30 @@ func (u *serverUDPListener) write(buf []byte, addr *net.UDPAddr) error {
 	return err
 }
 
-func (u *serverUDPListener) addClient(ip net.IP, port int, cb readFunc) {
+func (u *serverUDPListener) addClient(ip net.IP, port int) error {
+	var addr clientAddr
+	addr.fill(ip, port)
+
+	u.clientsMutex.Lock()
+	defer u.clientsMutex.Unlock()
+
+	if _, ok := u.clients[addr]; ok {
+		return errClientAddrInUse
+	}
+
+	u.clients[addr] = ignoreUDPPacket
+	return nil
+}
+
+func (u *serverUDPListener) activateClient(ip net.IP, port int, cb readFunc) {
+	u.setClientReadFunc(ip, port, cb)
+}
+
+func (u *serverUDPListener) deactivateClient(ip net.IP, port int) {
+	u.setClientReadFunc(ip, port, ignoreUDPPacket)
+}
+
+func (u *serverUDPListener) setClientReadFunc(ip net.IP, port int, cb readFunc) {
 	var addr clientAddr
 	addr.fill(ip, port)
 
