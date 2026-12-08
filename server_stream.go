@@ -358,8 +358,8 @@ func (st *ServerStream) readerSetActive(ss *ServerSession) {
 	if ss.setuppedTransport.Protocol == ProtocolUDPMulticast {
 		for medi, sm := range ss.setuppedMedias {
 			streamMedia := st.medias[medi]
-			streamMedia.multicastWriter.rtcpl.activateClient(
-				ss.author.ip(), streamMedia.multicastWriter.rtcpl.port(), sm.readPacketRTCPUDPPlay)
+			streamMedia.multicastWriter.rtcpl.activateSharedClient(
+				ss.author.ip(), streamMedia.multicastWriter.rtcpl.port(), ss, sm.readPacketRTCPUDPPlay)
 		}
 	} else {
 		st.activeUnicastReaders[ss] = struct{}{}
@@ -381,7 +381,7 @@ func (st *ServerStream) readerSetInactiveUnsafe(ss *ServerSession) {
 	if ss.setuppedTransport.Protocol == ProtocolUDPMulticast {
 		for medi := range ss.setuppedMedias {
 			streamMedia := st.medias[medi]
-			streamMedia.multicastWriter.rtcpl.removeClient(ss.author.ip(), streamMedia.multicastWriter.rtcpl.port())
+			streamMedia.multicastWriter.rtcpl.removeSharedClient(ss.author.ip(), streamMedia.multicastWriter.rtcpl.port(), ss)
 		}
 	} else {
 		delete(st.activeUnicastReaders, ss)

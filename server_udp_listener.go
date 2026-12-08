@@ -86,12 +86,13 @@ type serverUDPListener struct {
 	address         string
 	onListenError   func(ctx context.Context, err error)
 
-	ctx          context.Context
-	ctxCancel    context.CancelFunc
-	pc           packetConn
-	listenIP     net.IP
-	clientsMutex sync.RWMutex
-	clients      map[clientAddr]readFunc
+	ctx           context.Context
+	ctxCancel     context.CancelFunc
+	pc            packetConn
+	listenIP      net.IP
+	clientsMutex  sync.RWMutex
+	clients       map[clientAddr]readFunc
+	sharedClients map[clientAddr]map[any]readFunc
 
 	done chan struct{}
 }
@@ -141,6 +142,7 @@ func (u *serverUDPListener) initialize() error {
 
 	u.ctx, u.ctxCancel = context.WithCancel(context.Background())
 	u.clients = make(map[clientAddr]readFunc)
+	u.sharedClients = make(map[clientAddr]map[any]readFunc)
 	u.done = make(chan struct{})
 
 	go u.run()
@@ -189,12 +191,16 @@ func (u *serverUDPListener) run() {
 			var ca clientAddr
 			ca.fill(addr.IP, addr.Port)
 			cb, ok := u.clients[ca]
-			if !ok {
+			if ok {
+				if cb(buf[:n]) {
+					createNewBuffer()
+				}
 				return
 			}
 
-			if cb(buf[:n]) {
-				createNewBuffer()
+			for _, cb := range u.sharedClients[ca] {
+				// callbacks can modify and retain the payload, give each one its own copy
+				cb(append([]byte(nil), buf[:n]...))
 			}
 		}()
 	}
@@ -249,4 +255,34 @@ func (u *serverUDPListener) removeClient(ip net.IP, port int) {
 	defer u.clientsMutex.Unlock()
 
 	delete(u.clients, addr)
+}
+
+// activateSharedClient registers a callback for an address that can be used by several owners at once.
+func (u *serverUDPListener) activateSharedClient(ip net.IP, port int, owner any, cb readFunc) {
+	var addr clientAddr
+	addr.fill(ip, port)
+
+	u.clientsMutex.Lock()
+	defer u.clientsMutex.Unlock()
+
+	owners, ok := u.sharedClients[addr]
+	if !ok {
+		owners = make(map[any]readFunc)
+		u.sharedClients[addr] = owners
+	}
+	owners[owner] = cb
+}
+
+func (u *serverUDPListener) removeSharedClient(ip net.IP, port int, owner any) {
+	var addr clientAddr
+	addr.fill(ip, port)
+
+	u.clientsMutex.Lock()
+	defer u.clientsMutex.Unlock()
+
+	owners := u.sharedClients[addr]
+	delete(owners, owner)
+	if len(owners) == 0 {
+		delete(u.sharedClients, addr)
+	}
 }

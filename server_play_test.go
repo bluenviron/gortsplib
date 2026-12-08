@@ -3141,3 +3141,156 @@ func TestServerPlayRTCPReport(t *testing.T) {
 		})
 	}
 }
+
+type multicastReader struct {
+	nconn   net.Conn
+	conn    *conn.Conn
+	session string
+}
+
+func newMulticastReader(t *testing.T, rtspAddr string) (*multicastReader, *headers.Transport) {
+	t.Helper()
+
+	nconn, err := net.Dial("tcp", rtspAddr)
+	require.NoError(t, err)
+
+	c := conn.NewConn(bufio.NewReader(nconn), nconn)
+
+	desc := doDescribe(t, c, false)
+
+	res, th := doSetup(t, c, mediaURL(t, desc.BaseURL, desc.Medias[0]).String(), &headers.Transport{
+		Mode:     new(headers.TransportModePlay),
+		Delivery: new(headers.TransportDeliveryMulticast),
+		Protocol: headers.TransportProtocolUDP,
+	}, "")
+
+	session := readSession(t, res)
+	doPlay(t, c, "rtsp://"+rtspAddr+"/teststream", session)
+
+	return &multicastReader{
+		nconn:   nconn,
+		conn:    c,
+		session: session,
+	}, th
+}
+
+func (r *multicastReader) leave(t *testing.T, rtspAddr string) {
+	t.Helper()
+	doTeardown(t, r.conn, "rtsp://"+rtspAddr+"/teststream", r.session)
+	r.nconn.Close()
+}
+
+func listenMulticastRTCP(t *testing.T, th *headers.Transport) net.PacketConn {
+	t.Helper()
+
+	l, err := net.ListenPacket("udp", "224.0.0.0:"+strconv.FormatInt(int64(th.Ports[1]), 10))
+	require.NoError(t, err)
+
+	p := ipv4.NewPacketConn(l)
+
+	intfs, err := net.Interfaces()
+	require.NoError(t, err)
+
+	for _, intf := range intfs {
+		err = p.JoinGroup(&intf, &net.UDPAddr{IP: net.ParseIP(*th.Destination2)})
+		require.NoError(t, err)
+	}
+
+	return l
+}
+
+func requireSignal(t *testing.T, ch chan struct{}, msg string) {
+	t.Helper()
+
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal(msg)
+	}
+}
+
+func TestServerPlayMulticastSameIPReaders(t *testing.T) {
+	listenIP := multicastCapableIP(t)
+
+	var stream *gortsplib.ServerStream
+	var mutex sync.Mutex
+	var rtcpReceived []chan struct{} // indexed by play order
+
+	s := &gortsplib.Server{
+		Handler: &testServerHandler{
+			onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
+				return &base.Response{StatusCode: base.StatusOK}, stream, nil
+			},
+			onSetup: func(_ *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
+				return &base.Response{StatusCode: base.StatusOK}, stream, nil
+			},
+			onPlay: func(ctx *gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {
+				ch := make(chan struct{}, 10)
+
+				mutex.Lock()
+				rtcpReceived = append(rtcpReceived, ch)
+				mutex.Unlock()
+
+				ctx.Session.OnPacketRTCPAny(func(_ *description.Media, _ rtcp.Packet) {
+					ch <- struct{}{}
+				})
+
+				return &base.Response{StatusCode: base.StatusOK}, nil
+			},
+		},
+		RTSPAddress:       listenIP + ":0",
+		MulticastIPRange:  "224.1.0.0/16",
+		MulticastRTPPort:  8000,
+		MulticastRTCPPort: 8001,
+	}
+
+	err := s.Start()
+	require.NoError(t, err)
+	defer s.Close()
+
+	stream = &gortsplib.ServerStream{
+		Server: s,
+		Desc:   &description.Session{Medias: []*description.Media{testH264Media}},
+	}
+	err = stream.Initialize()
+	require.NoError(t, err)
+	defer stream.Close()
+
+	rtspAddr := s.NetListener().Addr().String()
+
+	readerA, th := newMulticastReader(t, rtspAddr)
+	readerB, _ := newMulticastReader(t, rtspAddr)
+	defer readerB.nconn.Close()
+
+	mutex.Lock()
+	require.Len(t, rtcpReceived, 2)
+	chA := rtcpReceived[0]
+	chB := rtcpReceived[1]
+	mutex.Unlock()
+
+	// both readers share the same IP and send their feedback from the multicast RTCP port.
+	feedback := listenMulticastRTCP(t, th)
+	defer feedback.Close()
+
+	sendFeedback := func() {
+		_, err2 := feedback.WriteTo(testRTCPPacketMarshaled, &net.UDPAddr{
+			IP:   net.ParseIP(*th.Destination2),
+			Port: th.Ports[1],
+		})
+		require.NoError(t, err2)
+	}
+
+	sendFeedback()
+	requireSignal(t, chA, "reader A did not receive RTCP")
+	requireSignal(t, chB, "reader B did not receive RTCP")
+
+	readerA.leave(t, rtspAddr)
+	time.Sleep(200 * time.Millisecond)
+
+	for len(chB) > 0 {
+		<-chB
+	}
+
+	sendFeedback()
+	requireSignal(t, chB, "reader B stopped receiving RTCP after reader A left")
+}
