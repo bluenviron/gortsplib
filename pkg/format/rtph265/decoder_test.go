@@ -353,7 +353,7 @@ func TestDecodeErrorEmptyFU(t *testing.T) {
 		Payload: []byte{0x62, 0x00, 0x40},
 	})
 	require.Nil(t, au)
-	require.EqualError(t, err, "fragmented NALU doesn't contain any NALU")
+	require.EqualError(t, err, "invalid fragmentation unit (empty fragment)")
 
 	au, err = d.Decode(&rtp.Packet{
 		Header:  rtp.Header{Marker: true},
@@ -386,7 +386,7 @@ func TestDecodeErrorEmptyFUPreservesBufferedAU(t *testing.T) {
 		Payload: []byte{0x62, 0x00, 0x40},
 	})
 	require.Nil(t, au)
-	require.EqualError(t, err, "fragmented NALU doesn't contain any NALU")
+	require.EqualError(t, err, "invalid fragmentation unit (empty fragment)")
 
 	au, err = d.Decode(&rtp.Packet{
 		Header:  rtp.Header{Marker: true},
@@ -680,4 +680,28 @@ func TestDecodeSplitByTimestampWithoutMarker(t *testing.T) {
 		require.NoError(t, err2)
 		require.Equal(t, [][]byte{{0x02, 0x01, byte(i - 1)}}, au)
 	}
+}
+
+func TestDecodeErrorEmptyContinuationFU(t *testing.T) {
+	d := &rtph265.Decoder{}
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 1},
+		Payload: []byte{0x62, 0x01, 0x93, 0x11},
+	})
+	require.ErrorIs(t, err, rtph265.ErrMorePacketsNeeded)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 2},
+		Payload: []byte{0x62, 0x01, 0x13},
+	})
+	require.EqualError(t, err, "invalid fragmentation unit (empty fragment)")
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 3},
+		Payload: []byte{0x62, 0x01, 0x13, 0x22},
+	})
+	require.EqualError(t, err, "invalid fragmentation unit (non-starting)")
 }

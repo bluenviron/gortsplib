@@ -240,6 +240,11 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([]byte, error) {
 			return nil, fmt.Errorf("received wrong fragment")
 		}
 
+		if len(byts) == 0 {
+			d.resetFragments()
+			return nil, fmt.Errorf("empty fragment")
+		}
+
 		d.fragmentsSize += len(byts)
 		d.fragments = append(d.fragments, byts)
 	}

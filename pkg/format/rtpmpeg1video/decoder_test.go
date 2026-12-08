@@ -151,3 +151,53 @@ func FuzzDecoder(f *testing.F) {
 		}
 	})
 }
+
+func TestDecodeErrorEmptyContinuation(t *testing.T) {
+	var d rtpmpeg1video.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 1},
+		Payload: []byte{0x00, 0x00, 0x10, 0x00, 1, 2, 3},
+	})
+	require.ErrorIs(t, err, rtpmpeg1video.ErrMorePacketsNeeded)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 2},
+		Payload: []byte{0x00, 0x00, 0x00, 0x00},
+	})
+	require.EqualError(t, err, "empty fragment")
+}
+
+func TestDecodeErrorEmptySlice(t *testing.T) {
+	var d rtpmpeg1video.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	for i := range 3 {
+		_, err = d.Decode(&rtp.Packet{
+			Header:  rtp.Header{SequenceNumber: uint16(i)},
+			Payload: []byte{0x00, 0x00, 0x18, 0x00},
+		})
+		require.EqualError(t, err, "empty slice")
+	}
+}
+
+func TestDecodeErrorEmptyFinalFragment(t *testing.T) {
+	var d rtpmpeg1video.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 1},
+		Payload: []byte{0x00, 0x00, 0x10, 0x00, 1, 2, 3},
+	})
+	require.ErrorIs(t, err, rtpmpeg1video.ErrMorePacketsNeeded)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 2},
+		Payload: []byte{0x00, 0x00, 0x08, 0x00},
+	})
+	require.EqualError(t, err, "empty fragment")
+}
