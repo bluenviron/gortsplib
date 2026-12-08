@@ -524,9 +524,11 @@ func TestDecodeErrorEmptyFUA(t *testing.T) {
 	for _, ca := range []struct {
 		name string
 		pkts []*rtp.Packet
+		err  string
 	}{
 		{
 			name: "single fragment",
+			err:  "fragmented NALU doesn't contain any NALU",
 			pkts: []*rtp.Packet{{
 				Header:  rtp.Header{Marker: true},
 				Payload: []byte{0x1c, 0xc0, 0x00, 0x00, 0x01},
@@ -534,6 +536,7 @@ func TestDecodeErrorEmptyFUA(t *testing.T) {
 		},
 		{
 			name: "multiple fragments",
+			err:  "invalid FU-A packet (empty fragment)",
 			pkts: []*rtp.Packet{
 				{Header: rtp.Header{SequenceNumber: 1}, Payload: []byte{0x1c, 0x80, 0x00, 0x00, 0x01}},
 				{Header: rtp.Header{SequenceNumber: 2, Marker: true}, Payload: []byte{0x1c, 0x40}},
@@ -552,7 +555,7 @@ func TestDecodeErrorEmptyFUA(t *testing.T) {
 				if i != len(ca.pkts)-1 {
 					require.ErrorIs(t, err, rtph264.ErrMorePacketsNeeded)
 				} else {
-					require.EqualError(t, err, "fragmented NALU doesn't contain any NALU")
+					require.EqualError(t, err, ca.err)
 				}
 			}
 
@@ -590,7 +593,7 @@ func TestDecodeErrorEmptyFUAPreservesBufferedAU(t *testing.T) {
 		Payload: []byte{0x1c, 0x40},
 	})
 	require.Nil(t, au)
-	require.EqualError(t, err, "fragmented NALU doesn't contain any NALU")
+	require.EqualError(t, err, "invalid FU-A packet (empty fragment)")
 
 	au, err = d.Decode(&rtp.Packet{
 		Header:  rtp.Header{Timestamp: 2},

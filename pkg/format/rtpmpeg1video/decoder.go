@@ -126,6 +126,11 @@ func (d *Decoder) decodeSlice(pkt *rtp.Packet) ([]byte, error) {
 			return nil, fmt.Errorf("discarding frame since a RTP packet is missing")
 		}
 
+		if len(pkt.Payload) == 4 {
+			d.resetFragments()
+			return nil, fmt.Errorf("empty fragment")
+		}
+
 		d.fragments = append(d.fragments, pkt.Payload[4:])
 		d.fragmentsSize += len(pkt.Payload[4:])
 

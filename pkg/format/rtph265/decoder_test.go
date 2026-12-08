@@ -353,7 +353,7 @@ func TestDecodeErrorEmptyFU(t *testing.T) {
 		Payload: []byte{0x62, 0x00, 0x40},
 	})
 	require.Nil(t, au)
-	require.EqualError(t, err, "fragmented NALU doesn't contain any NALU")
+	require.EqualError(t, err, "invalid fragmentation unit (empty fragment)")
 
 	au, err = d.Decode(&rtp.Packet{
 		Header:  rtp.Header{Marker: true},
@@ -386,7 +386,7 @@ func TestDecodeErrorEmptyFUPreservesBufferedAU(t *testing.T) {
 		Payload: []byte{0x62, 0x00, 0x40},
 	})
 	require.Nil(t, au)
-	require.EqualError(t, err, "fragmented NALU doesn't contain any NALU")
+	require.EqualError(t, err, "invalid fragmentation unit (empty fragment)")
 
 	au, err = d.Decode(&rtp.Packet{
 		Header:  rtp.Header{Marker: true},

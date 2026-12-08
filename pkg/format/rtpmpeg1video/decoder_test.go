@@ -184,7 +184,7 @@ func TestDecodeErrorEmptySlice(t *testing.T) {
 	}
 }
 
-func TestDecodeEmptyFinalFragment(t *testing.T) {
+func TestDecodeErrorEmptyFinalFragment(t *testing.T) {
 	var d rtpmpeg1video.Decoder
 	err := d.Init()
 	require.NoError(t, err)
@@ -199,5 +199,5 @@ func TestDecodeEmptyFinalFragment(t *testing.T) {
 		Header:  rtp.Header{SequenceNumber: 2},
 		Payload: []byte{0x00, 0x00, 0x08, 0x00},
 	})
-	require.ErrorIs(t, err, rtpmpeg1video.ErrMorePacketsNeeded)
+	require.EqualError(t, err, "empty fragment")
 }

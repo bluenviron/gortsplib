@@ -187,7 +187,7 @@ func (d *Decoder) decodeNALUs(pkt *rtp.Packet) ([][]byte, error) {
 			return nil, fmt.Errorf("discarding frame since a RTP packet is missing")
 		}
 
-		if len(pkt.Payload) == 3 && end != 1 {
+		if len(pkt.Payload) == 3 {
 			d.resetFragments()
 			return nil, fmt.Errorf("invalid fragmentation unit (empty fragment)")
 		}

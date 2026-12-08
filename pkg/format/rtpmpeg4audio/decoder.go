@@ -228,7 +228,7 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([][]byte, error) {
 			return nil, fmt.Errorf("RTP timestamp differs from previous fragment")
 		}
 
-		if len(payload) == 0 && !pkt.Marker {
+		if len(payload) == 0 {
 			d.resetFragments()
 			return nil, fmt.Errorf("empty fragment")
 		}
