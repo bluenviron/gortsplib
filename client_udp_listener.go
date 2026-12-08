@@ -152,7 +152,7 @@ func (u *clientUDPListener) run() {
 			continue
 		}
 
-		now := u.c.timeNow()
+		now := u.c.TimeNow()
 		u.lastPacketTime.Store(now.Unix())
 
 		if u.readFunc(buf[:n]) {

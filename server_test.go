@@ -1,4 +1,4 @@
-package gortsplib
+package gortsplib_test //nolint:revive
 
 import (
 	"bufio"
@@ -20,6 +20,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bluenviron/gortsplib/v5"
+	"github.com/bluenviron/gortsplib/v5/internal/wsreadwriter"
 	"github.com/bluenviron/gortsplib/v5/pkg/auth"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/conn"
@@ -145,21 +147,21 @@ func newUDPListenerTestServer(
 ) (string, []*net.UDPConn) {
 	t.Helper()
 
-	handler.onAnnounce = func(_ *ServerHandlerOnAnnounceCtx) (*base.Response, error) {
+	handler.onAnnounce = func(_ *gortsplib.ServerHandlerOnAnnounceCtx) (*base.Response, error) {
 		return &base.Response{StatusCode: base.StatusOK}, nil
 	}
-	handler.onSetup = func(_ *ServerHandlerOnSetupCtx) (*base.Response, *ServerStream, error) {
+	handler.onSetup = func(_ *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
 		return &base.Response{StatusCode: base.StatusOK}, nil, nil
 	}
 	if handler.onRecord == nil {
-		handler.onRecord = func(_ *ServerHandlerOnRecordCtx) (*base.Response, error) {
+		handler.onRecord = func(_ *gortsplib.ServerHandlerOnRecordCtx) (*base.Response, error) {
 			return &base.Response{StatusCode: base.StatusOK}, nil
 		}
 	}
 
 	var address string
 	var sockets []*net.UDPConn
-	s := &Server{
+	s := &gortsplib.Server{
 		RTSPAddress:    "127.0.0.1:0",
 		UDPRTPAddress:  "127.0.0.1:8000",
 		UDPRTCPAddress: "127.0.0.1:8001",
@@ -189,7 +191,7 @@ func TestServerUDPWriteBufferSize(t *testing.T) {
 	for _, readBufferSize := range []int{0, 10000} {
 		t.Run(fmt.Sprintf("readBufferSize=%d", readBufferSize), func(t *testing.T) {
 			var sockets []*udpListenerTestPacketConn
-			s := &Server{
+			s := &gortsplib.Server{
 				RTSPAddress:        "127.0.0.1:0",
 				UDPRTPAddress:      "127.0.0.1:8000",
 				UDPRTCPAddress:     "127.0.0.1:8001",
@@ -222,7 +224,7 @@ func TestServerUDPWriteBufferSize(t *testing.T) {
 
 func TestServerUDPWriteBufferSizeError(t *testing.T) {
 	var socket *udpListenerTestPacketConn
-	s := &Server{
+	s := &gortsplib.Server{
 		RTSPAddress:        "127.0.0.1:0",
 		UDPRTPAddress:      "127.0.0.1:8000",
 		UDPRTCPAddress:     "127.0.0.1:8001",
@@ -252,7 +254,7 @@ func TestServerUDPOversizedPacket(t *testing.T) {
 			t.Run(source+"/"+listener, func(t *testing.T) {
 				received := make(chan struct{}, 1)
 				handler := &testServerHandler{
-					onRecord: func(ctx *ServerHandlerOnRecordCtx) (*base.Response, error) {
+					onRecord: func(ctx *gortsplib.ServerHandlerOnRecordCtx) (*base.Response, error) {
 						ctx.Session.OnPacketRTPAny(func(_ *description.Media, _ format.Format, _ *rtp.Packet) {
 							received <- struct{}{}
 						})
@@ -304,116 +306,120 @@ func TestServerUDPOversizedPacket(t *testing.T) {
 }
 
 type testServerHandler struct {
-	onConnOpen     func(*ServerHandlerOnConnOpenCtx)
-	onConnClose    func(*ServerHandlerOnConnCloseCtx)
-	onSessionOpen  func(*ServerHandlerOnSessionOpenCtx)
-	onSessionClose func(*ServerHandlerOnSessionCloseCtx)
-	onDescribe     func(*ServerHandlerOnDescribeCtx) (*base.Response, *ServerStream, error)
-	onAnnounce     func(*ServerHandlerOnAnnounceCtx) (*base.Response, error)
-	onSetup        func(*ServerHandlerOnSetupCtx) (*base.Response, *ServerStream, error)
-	onPlay         func(*ServerHandlerOnPlayCtx) (*base.Response, error)
-	onRecord       func(*ServerHandlerOnRecordCtx) (*base.Response, error)
-	onPause        func(*ServerHandlerOnPauseCtx) (*base.Response, error)
-	onSetParameter func(*ServerHandlerOnSetParameterCtx) (*base.Response, error)
-	onGetParameter func(*ServerHandlerOnGetParameterCtx) (*base.Response, error)
-	onPacketsLost  func(*ServerHandlerOnPacketsLostCtx)
-	onDecodeError  func(*ServerHandlerOnDecodeErrorCtx)
+	onConnOpen     func(*gortsplib.ServerHandlerOnConnOpenCtx)
+	onConnClose    func(*gortsplib.ServerHandlerOnConnCloseCtx)
+	onSessionOpen  func(*gortsplib.ServerHandlerOnSessionOpenCtx)
+	onSessionClose func(*gortsplib.ServerHandlerOnSessionCloseCtx)
+	onDescribe     func(*gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error)
+	onAnnounce     func(*gortsplib.ServerHandlerOnAnnounceCtx) (*base.Response, error)
+	onSetup        func(*gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error)
+	onPlay         func(*gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error)
+	onRecord       func(*gortsplib.ServerHandlerOnRecordCtx) (*base.Response, error)
+	onPause        func(*gortsplib.ServerHandlerOnPauseCtx) (*base.Response, error)
+	onSetParameter func(*gortsplib.ServerHandlerOnSetParameterCtx) (*base.Response, error)
+	onGetParameter func(*gortsplib.ServerHandlerOnGetParameterCtx) (*base.Response, error)
+	onPacketsLost  func(*gortsplib.ServerHandlerOnPacketsLostCtx)
+	onDecodeError  func(*gortsplib.ServerHandlerOnDecodeErrorCtx)
 }
 
-func (sh *testServerHandler) OnConnOpen(ctx *ServerHandlerOnConnOpenCtx) {
+func (sh *testServerHandler) OnConnOpen(ctx *gortsplib.ServerHandlerOnConnOpenCtx) {
 	if sh.onConnOpen != nil {
 		sh.onConnOpen(ctx)
 	}
 }
 
-func (sh *testServerHandler) OnConnClose(ctx *ServerHandlerOnConnCloseCtx) {
+func (sh *testServerHandler) OnConnClose(ctx *gortsplib.ServerHandlerOnConnCloseCtx) {
 	if sh.onConnClose != nil {
 		sh.onConnClose(ctx)
 	}
 }
 
-func (sh *testServerHandler) OnSessionOpen(ctx *ServerHandlerOnSessionOpenCtx) {
+func (sh *testServerHandler) OnSessionOpen(ctx *gortsplib.ServerHandlerOnSessionOpenCtx) {
 	if sh.onSessionOpen != nil {
 		sh.onSessionOpen(ctx)
 	}
 }
 
-func (sh *testServerHandler) OnSessionClose(ctx *ServerHandlerOnSessionCloseCtx) {
+func (sh *testServerHandler) OnSessionClose(ctx *gortsplib.ServerHandlerOnSessionCloseCtx) {
 	if sh.onSessionClose != nil {
 		sh.onSessionClose(ctx)
 	}
 }
 
-func (sh *testServerHandler) OnDescribe(ctx *ServerHandlerOnDescribeCtx) (*base.Response, *ServerStream, error) {
+func (sh *testServerHandler) OnDescribe(
+	ctx *gortsplib.ServerHandlerOnDescribeCtx,
+) (*base.Response, *gortsplib.ServerStream, error) {
 	if sh.onDescribe != nil {
 		return sh.onDescribe(ctx)
 	}
 	return nil, nil, fmt.Errorf("unimplemented")
 }
 
-func (sh *testServerHandler) OnAnnounce(ctx *ServerHandlerOnAnnounceCtx) (*base.Response, error) {
+func (sh *testServerHandler) OnAnnounce(ctx *gortsplib.ServerHandlerOnAnnounceCtx) (*base.Response, error) {
 	if sh.onAnnounce != nil {
 		return sh.onAnnounce(ctx)
 	}
 	return nil, fmt.Errorf("unimplemented")
 }
 
-func (sh *testServerHandler) OnSetup(ctx *ServerHandlerOnSetupCtx) (*base.Response, *ServerStream, error) {
+func (sh *testServerHandler) OnSetup(
+	ctx *gortsplib.ServerHandlerOnSetupCtx,
+) (*base.Response, *gortsplib.ServerStream, error) {
 	if sh.onSetup != nil {
 		return sh.onSetup(ctx)
 	}
 	return nil, nil, fmt.Errorf("unimplemented")
 }
 
-func (sh *testServerHandler) OnPlay(ctx *ServerHandlerOnPlayCtx) (*base.Response, error) {
+func (sh *testServerHandler) OnPlay(ctx *gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {
 	if sh.onPlay != nil {
 		return sh.onPlay(ctx)
 	}
 	return nil, fmt.Errorf("unimplemented")
 }
 
-func (sh *testServerHandler) OnRecord(ctx *ServerHandlerOnRecordCtx) (*base.Response, error) {
+func (sh *testServerHandler) OnRecord(ctx *gortsplib.ServerHandlerOnRecordCtx) (*base.Response, error) {
 	if sh.onRecord != nil {
 		return sh.onRecord(ctx)
 	}
 	return nil, fmt.Errorf("unimplemented")
 }
 
-func (sh *testServerHandler) OnPause(ctx *ServerHandlerOnPauseCtx) (*base.Response, error) {
+func (sh *testServerHandler) OnPause(ctx *gortsplib.ServerHandlerOnPauseCtx) (*base.Response, error) {
 	if sh.onPause != nil {
 		return sh.onPause(ctx)
 	}
 	return nil, fmt.Errorf("unimplemented")
 }
 
-func (sh *testServerHandler) OnSetParameter(ctx *ServerHandlerOnSetParameterCtx) (*base.Response, error) {
+func (sh *testServerHandler) OnSetParameter(ctx *gortsplib.ServerHandlerOnSetParameterCtx) (*base.Response, error) {
 	if sh.onSetParameter != nil {
 		return sh.onSetParameter(ctx)
 	}
 	return nil, fmt.Errorf("unimplemented")
 }
 
-func (sh *testServerHandler) OnGetParameter(ctx *ServerHandlerOnGetParameterCtx) (*base.Response, error) {
+func (sh *testServerHandler) OnGetParameter(ctx *gortsplib.ServerHandlerOnGetParameterCtx) (*base.Response, error) {
 	if sh.onGetParameter != nil {
 		return sh.onGetParameter(ctx)
 	}
 	return nil, fmt.Errorf("unimplemented")
 }
 
-func (sh *testServerHandler) OnPacketsLost(ctx *ServerHandlerOnPacketsLostCtx) {
+func (sh *testServerHandler) OnPacketsLost(ctx *gortsplib.ServerHandlerOnPacketsLostCtx) {
 	if sh.onPacketsLost != nil {
 		sh.onPacketsLost(ctx)
 	}
 }
 
-func (sh *testServerHandler) OnDecodeError(ctx *ServerHandlerOnDecodeErrorCtx) {
+func (sh *testServerHandler) OnDecodeError(ctx *gortsplib.ServerHandlerOnDecodeErrorCtx) {
 	if sh.onDecodeError != nil {
 		sh.onDecodeError(ctx)
 	}
 }
 
 func TestServerClose(t *testing.T) {
-	s := &Server{
+	s := &gortsplib.Server{
 		Handler:     &testServerHandler{},
 		RTSPAddress: "localhost:8554",
 	}
@@ -425,7 +431,7 @@ func TestServerClose(t *testing.T) {
 }
 
 func TestServerNetListener(t *testing.T) {
-	s := &Server{
+	s := &gortsplib.Server{
 		Handler:     &testServerHandler{},
 		RTSPAddress: "127.0.0.1:8554",
 	}
@@ -440,7 +446,7 @@ func TestServerNetListener(t *testing.T) {
 
 func TestServerErrorInvalidUDPPorts(t *testing.T) {
 	t.Run("non consecutive", func(t *testing.T) {
-		s := &Server{
+		s := &gortsplib.Server{
 			UDPRTPAddress:  "127.0.0.1:8006",
 			UDPRTCPAddress: "127.0.0.1:8009",
 			RTSPAddress:    "localhost:8554",
@@ -450,7 +456,7 @@ func TestServerErrorInvalidUDPPorts(t *testing.T) {
 	})
 
 	t.Run("non even", func(t *testing.T) {
-		s := &Server{
+		s := &gortsplib.Server{
 			UDPRTPAddress:  "127.0.0.1:8003",
 			UDPRTCPAddress: "127.0.0.1:8004",
 			RTSPAddress:    "localhost:8554",
@@ -463,13 +469,13 @@ func TestServerErrorInvalidUDPPorts(t *testing.T) {
 func TestServerConnClose(t *testing.T) {
 	nconnClosed := make(chan struct{})
 
-	s := &Server{
+	s := &gortsplib.Server{
 		Handler: &testServerHandler{
-			onConnOpen: func(ctx *ServerHandlerOnConnOpenCtx) {
+			onConnOpen: func(ctx *gortsplib.ServerHandlerOnConnOpenCtx) {
 				ctx.Conn.Close()
 				ctx.Conn.Close()
 			},
-			onConnClose: func(_ *ServerHandlerOnConnCloseCtx) {
+			onConnClose: func(_ *gortsplib.ServerHandlerOnConnCloseCtx) {
 				close(nconnClosed)
 			},
 		},
@@ -498,7 +504,7 @@ func TestServerConnClose(t *testing.T) {
 }
 
 func TestServerCSeq(t *testing.T) {
-	s := &Server{
+	s := &gortsplib.Server{
 		RTSPAddress: "localhost:8554",
 	}
 	err := s.Start()
@@ -526,9 +532,9 @@ func TestServerCSeq(t *testing.T) {
 func TestServerErrorCSeqMissing(t *testing.T) {
 	nconnClosed := make(chan struct{})
 
-	s := &Server{
+	s := &gortsplib.Server{
 		Handler: &testServerHandler{
-			onConnClose: func(ctx *ServerHandlerOnConnCloseCtx) {
+			onConnClose: func(ctx *gortsplib.ServerHandlerOnConnCloseCtx) {
 				require.EqualError(t, ctx.Error, "CSeq is missing")
 				close(nconnClosed)
 			},
@@ -557,9 +563,9 @@ func TestServerErrorCSeqMissing(t *testing.T) {
 func TestServerErrorNilURL(t *testing.T) {
 	nconnClosed := make(chan struct{})
 
-	s := &Server{
+	s := &gortsplib.Server{
 		Handler: &testServerHandler{
-			onConnClose: func(ctx *ServerHandlerOnConnCloseCtx) {
+			onConnClose: func(ctx *gortsplib.ServerHandlerOnConnCloseCtx) {
 				require.EqualError(t, ctx.Error, "invalid path")
 				close(nconnClosed)
 			},
@@ -591,9 +597,9 @@ func TestServerErrorNilURL(t *testing.T) {
 func TestServerDescribeNonNilBody(t *testing.T) {
 	sdpBody := []byte("foo-sdp")
 
-	s := &Server{
+	s := &gortsplib.Server{
 		Handler: &testServerHandler{
-			onDescribe: func(_ *ServerHandlerOnDescribeCtx) (*base.Response, *ServerStream, error) {
+			onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 					Body:       sdpBody,
@@ -644,11 +650,11 @@ func TestServerDescribeMediaAttributes(t *testing.T) {
 		Formats: []format.Format{&format.G711{MULaw: false}},
 	}
 
-	var stream *ServerStream
+	var stream *gortsplib.ServerStream
 
-	s := &Server{
+	s := &gortsplib.Server{
 		Handler: &testServerHandler{
-			onDescribe: func(_ *ServerHandlerOnDescribeCtx) (*base.Response, *ServerStream, error) {
+			onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 				}, stream, nil
@@ -660,7 +666,7 @@ func TestServerDescribeMediaAttributes(t *testing.T) {
 	require.NoError(t, err)
 	defer s.Close()
 
-	stream = &ServerStream{
+	stream = &gortsplib.ServerStream{
 		Server: s,
 		Desc:   &description.Session{Medias: []*description.Media{medi1, medi2, medi3}},
 	}
@@ -685,20 +691,20 @@ func TestServerDescribeMediaAttributes(t *testing.T) {
 }
 
 type testServerErrMethodNotImplemented struct {
-	stream *ServerStream
+	stream *gortsplib.ServerStream
 }
 
 func (s *testServerErrMethodNotImplemented) OnDescribe(
-	_ *ServerHandlerOnDescribeCtx,
-) (*base.Response, *ServerStream, error) {
+	_ *gortsplib.ServerHandlerOnDescribeCtx,
+) (*base.Response, *gortsplib.ServerStream, error) {
 	return &base.Response{
 		StatusCode: base.StatusOK,
 	}, s.stream, nil
 }
 
 func (s *testServerErrMethodNotImplemented) OnSetup(
-	_ *ServerHandlerOnSetupCtx,
-) (*base.Response, *ServerStream, error) {
+	_ *gortsplib.ServerHandlerOnSetupCtx,
+) (*base.Response, *gortsplib.ServerStream, error) {
 	return &base.Response{
 		StatusCode: base.StatusOK,
 	}, s.stream, nil
@@ -709,7 +715,7 @@ func TestServerErrorMethodNotImplemented(t *testing.T) {
 		t.Run(ca, func(t *testing.T) {
 			h := &testServerErrMethodNotImplemented{}
 
-			s := &Server{
+			s := &gortsplib.Server{
 				Handler:     h,
 				RTSPAddress: "localhost:8554",
 			}
@@ -718,7 +724,7 @@ func TestServerErrorMethodNotImplemented(t *testing.T) {
 			require.NoError(t, err)
 			defer s.Close()
 
-			stream := &ServerStream{
+			stream := &gortsplib.ServerStream{
 				Server: s,
 				Desc:   &description.Session{Medias: []*description.Media{testH264Media}},
 			}
@@ -783,27 +789,27 @@ func TestServerErrorMethodNotImplemented(t *testing.T) {
 	}
 }
 
-func TestServerErrorTCPTwoConnOneSession(t *testing.T) {
-	var stream *ServerStream
+func TestServerErrorTCPTwoConnOneSession(t *testing.T) { //nolint:dupl
+	var stream *gortsplib.ServerStream
 
-	s := &Server{
+	s := &gortsplib.Server{ //nolint:dupl
 		Handler: &testServerHandler{
-			onDescribe: func(_ *ServerHandlerOnDescribeCtx) (*base.Response, *ServerStream, error) {
+			onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 				}, stream, nil
 			},
-			onSetup: func(_ *ServerHandlerOnSetupCtx) (*base.Response, *ServerStream, error) {
+			onSetup: func(_ *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 				}, stream, nil
 			},
-			onPlay: func(_ *ServerHandlerOnPlayCtx) (*base.Response, error) {
+			onPlay: func(_ *gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 				}, nil
 			},
-			onPause: func(_ *ServerHandlerOnPauseCtx) (*base.Response, error) {
+			onPause: func(_ *gortsplib.ServerHandlerOnPauseCtx) (*base.Response, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 				}, nil
@@ -816,7 +822,7 @@ func TestServerErrorTCPTwoConnOneSession(t *testing.T) {
 	require.NoError(t, err)
 	defer s.Close()
 
-	stream = &ServerStream{
+	stream = &gortsplib.ServerStream{
 		Server: s,
 		Desc:   &description.Session{Medias: []*description.Media{testH264Media}},
 	}
@@ -869,27 +875,27 @@ func TestServerErrorTCPTwoConnOneSession(t *testing.T) {
 	require.Equal(t, base.StatusBadRequest, res.StatusCode)
 }
 
-func TestServerErrorTCPOneConnTwoSessions(t *testing.T) {
-	var stream *ServerStream
+func TestServerErrorTCPOneConnTwoSessions(t *testing.T) { //nolint:dupl
+	var stream *gortsplib.ServerStream
 
-	s := &Server{
+	s := &gortsplib.Server{ //nolint:dupl
 		Handler: &testServerHandler{
-			onDescribe: func(_ *ServerHandlerOnDescribeCtx) (*base.Response, *ServerStream, error) {
+			onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 				}, stream, nil
 			},
-			onSetup: func(_ *ServerHandlerOnSetupCtx) (*base.Response, *ServerStream, error) {
+			onSetup: func(_ *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 				}, stream, nil
 			},
-			onPlay: func(_ *ServerHandlerOnPlayCtx) (*base.Response, error) {
+			onPlay: func(_ *gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 				}, nil
 			},
-			onPause: func(_ *ServerHandlerOnPauseCtx) (*base.Response, error) {
+			onPause: func(_ *gortsplib.ServerHandlerOnPauseCtx) (*base.Response, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 				}, nil
@@ -902,7 +908,7 @@ func TestServerErrorTCPOneConnTwoSessions(t *testing.T) {
 	require.NoError(t, err)
 	defer s.Close()
 
-	stream = &ServerStream{
+	stream = &gortsplib.ServerStream{
 		Server: s,
 		Desc:   &description.Session{Medias: []*description.Media{testH264Media}},
 	}
@@ -948,16 +954,16 @@ func TestServerErrorTCPOneConnTwoSessions(t *testing.T) {
 }
 
 func TestServerSetupMultipleTransports(t *testing.T) {
-	var stream *ServerStream
+	var stream *gortsplib.ServerStream
 
-	s := &Server{
+	s := &gortsplib.Server{
 		Handler: &testServerHandler{
-			onDescribe: func(_ *ServerHandlerOnDescribeCtx) (*base.Response, *ServerStream, error) {
+			onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 				}, stream, nil
 			},
-			onSetup: func(_ *ServerHandlerOnSetupCtx) (*base.Response, *ServerStream, error) {
+			onSetup: func(_ *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 				}, stream, nil
@@ -970,7 +976,7 @@ func TestServerSetupMultipleTransports(t *testing.T) {
 	require.NoError(t, err)
 	defer s.Close()
 
-	stream = &ServerStream{
+	stream = &gortsplib.ServerStream{
 		Server: s,
 		Desc:   &description.Session{Medias: []*description.Media{testH264Media}},
 	}
@@ -1025,23 +1031,23 @@ func TestServerSetupMultipleTransports(t *testing.T) {
 func TestServerGetSetParameter(t *testing.T) {
 	for _, ca := range []string{"inside session", "outside session"} {
 		t.Run(ca, func(t *testing.T) {
-			var stream *ServerStream
+			var stream *gortsplib.ServerStream
 			var params []byte
 
-			s := &Server{
+			s := &gortsplib.Server{
 				Handler: &testServerHandler{
-					onDescribe: func(_ *ServerHandlerOnDescribeCtx) (*base.Response, *ServerStream, error) {
+					onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
 						return &base.Response{
 							StatusCode: base.StatusOK,
 						}, stream, nil
 					},
-					onSetup: func(ctx *ServerHandlerOnSetupCtx) (*base.Response, *ServerStream, error) {
+					onSetup: func(ctx *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
 						ctx.Session.SetUserData(123)
 						return &base.Response{
 							StatusCode: base.StatusOK,
 						}, stream, nil
 					},
-					onSetParameter: func(ctx *ServerHandlerOnSetParameterCtx) (*base.Response, error) {
+					onSetParameter: func(ctx *gortsplib.ServerHandlerOnSetParameterCtx) (*base.Response, error) {
 						if ca == "inside session" {
 							require.NotNil(t, ctx.Session)
 							require.Equal(t, 123, ctx.Session.UserData())
@@ -1053,7 +1059,7 @@ func TestServerGetSetParameter(t *testing.T) {
 							StatusCode: base.StatusOK,
 						}, nil
 					},
-					onGetParameter: func(ctx *ServerHandlerOnGetParameterCtx) (*base.Response, error) {
+					onGetParameter: func(ctx *gortsplib.ServerHandlerOnGetParameterCtx) (*base.Response, error) {
 						if ca == "inside session" {
 							require.NotNil(t, ctx.Session)
 						} else {
@@ -1072,7 +1078,7 @@ func TestServerGetSetParameter(t *testing.T) {
 			require.NoError(t, err)
 			defer s.Close()
 
-			stream = &ServerStream{
+			stream = &gortsplib.ServerStream{
 				Server: s,
 				Desc:   &description.Session{Medias: []*description.Media{testH264Media}},
 			}
@@ -1146,19 +1152,19 @@ func TestServerErrorInvalidSession(t *testing.T) {
 		base.Teardown,
 	} {
 		t.Run(string(method), func(t *testing.T) {
-			s := &Server{
+			s := &gortsplib.Server{
 				Handler: &testServerHandler{
-					onPlay: func(_ *ServerHandlerOnPlayCtx) (*base.Response, error) {
+					onPlay: func(_ *gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {
 						return &base.Response{
 							StatusCode: base.StatusOK,
 						}, nil
 					},
-					onRecord: func(_ *ServerHandlerOnRecordCtx) (*base.Response, error) {
+					onRecord: func(_ *gortsplib.ServerHandlerOnRecordCtx) (*base.Response, error) {
 						return &base.Response{
 							StatusCode: base.StatusOK,
 						}, nil
 					},
-					onPause: func(_ *ServerHandlerOnPauseCtx) (*base.Response, error) {
+					onPause: func(_ *gortsplib.ServerHandlerOnPauseCtx) (*base.Response, error) {
 						return &base.Response{
 							StatusCode: base.StatusOK,
 						}, nil
@@ -1193,9 +1199,9 @@ func TestServerErrorInvalidSession(t *testing.T) {
 func TestServerAuth(t *testing.T) {
 	for _, method := range []string{"all", "basic", "digest_md5", "digest_sha256"} {
 		t.Run(method, func(t *testing.T) {
-			s := &Server{
+			s := &gortsplib.Server{
 				Handler: &testServerHandler{
-					onAnnounce: func(ctx *ServerHandlerOnAnnounceCtx) (*base.Response, error) {
+					onAnnounce: func(ctx *gortsplib.ServerHandlerOnAnnounceCtx) (*base.Response, error) {
 						ok := ctx.Conn.VerifyCredentials(ctx.Request, "myuser", "mypass")
 						if !ok {
 							return &base.Response{
@@ -1266,12 +1272,12 @@ func TestServerAuth(t *testing.T) {
 }
 
 func TestServerAuthFail(t *testing.T) {
-	s := &Server{
+	s := &gortsplib.Server{
 		Handler: &testServerHandler{
-			onConnClose: func(ctx *ServerHandlerOnConnCloseCtx) {
+			onConnClose: func(ctx *gortsplib.ServerHandlerOnConnCloseCtx) {
 				require.EqualError(t, ctx.Error, "authentication error")
 			},
-			onAnnounce: func(ctx *ServerHandlerOnAnnounceCtx) (*base.Response, error) {
+			onAnnounce: func(ctx *gortsplib.ServerHandlerOnAnnounceCtx) (*base.Response, error) {
 				ok := ctx.Conn.VerifyCredentials(ctx.Request, "myuser2", "mypass2")
 				if !ok {
 					return &base.Response{
@@ -1331,24 +1337,24 @@ func TestServerAuthFail(t *testing.T) {
 }
 
 func TestServerSessionClose(t *testing.T) {
-	var stream *ServerStream
-	var session *ServerSession
+	var stream *gortsplib.ServerStream
+	var session *gortsplib.ServerSession
 	connClosed := make(chan struct{})
 
-	s := &Server{
+	s := &gortsplib.Server{
 		Handler: &testServerHandler{
-			onSessionOpen: func(ctx *ServerHandlerOnSessionOpenCtx) {
+			onSessionOpen: func(ctx *gortsplib.ServerHandlerOnSessionOpenCtx) {
 				session = ctx.Session
 			},
-			onConnClose: func(_ *ServerHandlerOnConnCloseCtx) {
+			onConnClose: func(_ *gortsplib.ServerHandlerOnConnCloseCtx) {
 				close(connClosed)
 			},
-			onDescribe: func(_ *ServerHandlerOnDescribeCtx) (*base.Response, *ServerStream, error) {
+			onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 				}, stream, nil
 			},
-			onSetup: func(_ *ServerHandlerOnSetupCtx) (*base.Response, *ServerStream, error) {
+			onSetup: func(_ *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 				}, stream, nil
@@ -1361,7 +1367,7 @@ func TestServerSessionClose(t *testing.T) {
 	require.NoError(t, err)
 	defer s.Close()
 
-	stream = &ServerStream{
+	stream = &gortsplib.ServerStream{
 		Server: s,
 		Desc:   &description.Session{Medias: []*description.Media{testH264Media}},
 	}
@@ -1409,20 +1415,20 @@ func TestServerSessionAutoClose(t *testing.T) {
 		"200", "400",
 	} {
 		t.Run(ca, func(t *testing.T) {
-			var stream *ServerStream
+			var stream *gortsplib.ServerStream
 			sessionClosed := make(chan struct{})
 
-			s := &Server{
+			s := &gortsplib.Server{
 				Handler: &testServerHandler{
-					onSessionClose: func(_ *ServerHandlerOnSessionCloseCtx) {
+					onSessionClose: func(_ *gortsplib.ServerHandlerOnSessionCloseCtx) {
 						close(sessionClosed)
 					},
-					onDescribe: func(_ *ServerHandlerOnDescribeCtx) (*base.Response, *ServerStream, error) {
+					onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
 						return &base.Response{
 							StatusCode: base.StatusOK,
 						}, stream, nil
 					},
-					onSetup: func(_ *ServerHandlerOnSetupCtx) (*base.Response, *ServerStream, error) {
+					onSetup: func(_ *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
 						if ca == "200" {
 							return &base.Response{
 								StatusCode: base.StatusOK,
@@ -1441,7 +1447,7 @@ func TestServerSessionAutoClose(t *testing.T) {
 			require.NoError(t, err)
 			defer s.Close()
 
-			stream = &ServerStream{
+			stream = &gortsplib.ServerStream{
 				Server: s,
 				Desc:   &description.Session{Medias: []*description.Media{testH264Media}},
 			}
@@ -1486,16 +1492,16 @@ func TestServerSessionAutoClose(t *testing.T) {
 }
 
 func TestServerSessionTeardown(t *testing.T) {
-	var stream *ServerStream
+	var stream *gortsplib.ServerStream
 
-	s := &Server{
+	s := &gortsplib.Server{
 		Handler: &testServerHandler{
-			onDescribe: func(_ *ServerHandlerOnDescribeCtx) (*base.Response, *ServerStream, error) {
+			onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 				}, stream, nil
 			},
-			onSetup: func(_ *ServerHandlerOnSetupCtx) (*base.Response, *ServerStream, error) {
+			onSetup: func(_ *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 				}, stream, nil
@@ -1508,7 +1514,7 @@ func TestServerSessionTeardown(t *testing.T) {
 	require.NoError(t, err)
 	defer s.Close()
 
-	stream = &ServerStream{
+	stream = &gortsplib.ServerStream{
 		Server: s,
 		Desc:   &description.Session{Medias: []*description.Media{testH264Media}},
 	}
@@ -1548,9 +1554,9 @@ func TestServerSessionTeardown(t *testing.T) {
 }
 
 func TestServerStreamErrorNoServer(t *testing.T) {
-	s := &Server{}
+	s := &gortsplib.Server{}
 
-	stream := &ServerStream{Server: s}
+	stream := &gortsplib.ServerStream{Server: s}
 	err := stream.Initialize()
 	require.Error(t, err)
 }
@@ -1561,9 +1567,9 @@ func TestServerTunnelHTTP(t *testing.T) {
 			done := make(chan struct{})
 			var n atomic.Uint64
 
-			s := &Server{
+			s := &gortsplib.Server{
 				Handler: &testServerHandler{
-					onConnClose: func(ctx *ServerHandlerOnConnCloseCtx) {
+					onConnClose: func(ctx *gortsplib.ServerHandlerOnConnCloseCtx) {
 						switch n.Add(1) {
 						case 1:
 							require.EqualError(t, ctx.Error, "upgraded to HTTP conn")
@@ -1573,7 +1579,7 @@ func TestServerTunnelHTTP(t *testing.T) {
 							close(done)
 						}
 					},
-					onDescribe: func(_ *ServerHandlerOnDescribeCtx) (*base.Response, *ServerStream, error) {
+					onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
 						return &base.Response{
 							StatusCode: base.StatusNotFound,
 						}, nil, nil
@@ -1714,7 +1720,7 @@ func (l *firstConnDelayedListener) Accept() (net.Conn, error) {
 }
 
 func TestServerTunnelHTTPDelayedGET(t *testing.T) {
-	s := &Server{
+	s := &gortsplib.Server{
 		Handler:     &testServerHandler{},
 		RTSPAddress: "localhost:8554",
 		Listen: func(network string, address string) (net.Listener, error) {
@@ -1732,10 +1738,10 @@ func TestServerTunnelHTTPDelayedGET(t *testing.T) {
 
 	u := mustParseURL("rtsp://localhost:8554/teststream")
 
-	c := Client{
+	c := gortsplib.Client{
 		Scheme: u.Scheme,
 		Host:   u.Host,
-		Tunnel: TunnelHTTP,
+		Tunnel: gortsplib.TunnelHTTP,
 	}
 	err = c.Start()
 	require.NoError(t, err)
@@ -1745,59 +1751,12 @@ func TestServerTunnelHTTPDelayedGET(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestServerTunnelWebSocket(t *testing.T) {
-	for _, ca := range []string{"ws", "wss"} {
-		t.Run(ca, func(t *testing.T) {
-			s := &Server{
-				Handler: &testServerHandler{
-					onDescribe: func(_ *ServerHandlerOnDescribeCtx) (*base.Response, *ServerStream, error) {
-						return &base.Response{
-							StatusCode: base.StatusNotFound,
-						}, nil, nil
-					},
-				},
-				RTSPAddress: "localhost:8554",
-			}
-
-			if ca == "wss" {
-				cert, err := tls.X509KeyPair(serverCert, serverKey)
-				require.NoError(t, err)
-				s.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
-			}
-
-			err := s.Start()
-			require.NoError(t, err)
-			defer s.Close()
-
-			h := http.Header{}
-			h.Set("Sec-WebSocket-Protocol", "rtsp.onvif.org")
-			c, _, err := (&websocket.Dialer{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-			}).Dial(ca+"://localhost:8554", h) //nolint:bodyclose
-			require.NoError(t, err)
-			defer c.Close() //nolint:errcheck
-
-			conn := conn.NewConn(bufio.NewReader(&wsReader{wc: c}), &wsWriter{wc: c})
-
-			rres, err := writeReqReadRes(conn, base.Request{
-				Method: base.Describe,
-				URL:    mustParseURL("rtsp://localhost:8554/teststream?param=value"),
-				Header: base.Header{
-					"CSeq": base.HeaderValue{"1"},
-				},
-			})
-			require.NoError(t, err)
-			require.Equal(t, base.StatusNotFound, rres.StatusCode)
-		})
-	}
-}
-
 func TestServerReloadDesc(t *testing.T) {
-	var stream *ServerStream
+	var stream *gortsplib.ServerStream
 
-	s := &Server{
+	s := &gortsplib.Server{
 		Handler: &testServerHandler{
-			onDescribe: func(_ *ServerHandlerOnDescribeCtx) (*base.Response, *ServerStream, error) {
+			onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{
 					StatusCode: base.StatusOK,
 				}, stream, nil
@@ -1822,7 +1781,7 @@ func TestServerReloadDesc(t *testing.T) {
 		PacketizationMode: 1,
 	}
 
-	stream = &ServerStream{
+	stream = &gortsplib.ServerStream{
 		Server: s,
 		Desc: &description.Session{Medias: []*description.Media{{
 			Type:    description.MediaTypeVideo,
@@ -1904,7 +1863,7 @@ func TestServerReloadDesc(t *testing.T) {
 }
 
 func TestServerStreamH264PacketizationMode0TCPOK(t *testing.T) {
-	s := &Server{
+	s := &gortsplib.Server{
 		RTSPAddress: "localhost:8554",
 	}
 	err := s.Start()
@@ -1916,7 +1875,7 @@ func TestServerStreamH264PacketizationMode0TCPOK(t *testing.T) {
 		PacketizationMode: 0,
 	}
 
-	stream := &ServerStream{
+	stream := &gortsplib.ServerStream{
 		Server: s,
 		Desc: &description.Session{Medias: []*description.Media{{
 			Type:    description.MediaTypeVideo,
@@ -1929,7 +1888,7 @@ func TestServerStreamH264PacketizationMode0TCPOK(t *testing.T) {
 }
 
 func TestServerStreamH264PacketizationMode0UDPReject(t *testing.T) {
-	s := &Server{
+	s := &gortsplib.Server{
 		RTSPAddress:    "localhost:8555",
 		UDPRTPAddress:  "127.0.0.1:8002",
 		UDPRTCPAddress: "127.0.0.1:8003",
@@ -1943,7 +1902,7 @@ func TestServerStreamH264PacketizationMode0UDPReject(t *testing.T) {
 		PacketizationMode: 0,
 	}
 
-	stream := &ServerStream{
+	stream := &gortsplib.ServerStream{
 		Server: s,
 		Desc: &description.Session{Medias: []*description.Media{{
 			Type:    description.MediaTypeVideo,
@@ -1995,14 +1954,14 @@ func newUDPPortsTestEnv(t *testing.T, medias int) *udpPortsTestEnv {
 	rtp, rtcp := freeUDPPair(t)
 	env := &udpPortsTestEnv{rtspPort: freeTCPPort(t), medias: medias}
 
-	var stream *ServerStream
+	var stream *gortsplib.ServerStream
 
-	s := &Server{
+	s := &gortsplib.Server{
 		Handler: &testServerHandler{
-			onDescribe: func(_ *ServerHandlerOnDescribeCtx) (*base.Response, *ServerStream, error) {
+			onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{StatusCode: base.StatusOK}, stream, nil
 			},
-			onSetup: func(_ *ServerHandlerOnSetupCtx) (*base.Response, *ServerStream, error) {
+			onSetup: func(_ *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{StatusCode: base.StatusOK}, stream, nil
 			},
 		},
@@ -2021,7 +1980,7 @@ func newUDPPortsTestEnv(t *testing.T, medias int) *udpPortsTestEnv {
 		})
 	}
 
-	stream = &ServerStream{Server: s, Desc: desc}
+	stream = &gortsplib.ServerStream{Server: s, Desc: desc}
 	require.NoError(t, stream.Initialize())
 	t.Cleanup(stream.Close)
 
@@ -2185,4 +2144,52 @@ func TestServerStreamUDPPortsConcurrentSetup(t *testing.T) {
 	}
 
 	wg.Wait()
+}
+
+func TestServerTunnelWebSocket(t *testing.T) {
+	for _, ca := range []string{"ws", "wss"} {
+		t.Run(ca, func(t *testing.T) {
+			s := &gortsplib.Server{
+				Handler: &testServerHandler{
+					onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
+						return &base.Response{
+							StatusCode: base.StatusNotFound,
+						}, nil, nil
+					},
+				},
+				RTSPAddress: "localhost:8554",
+			}
+
+			if ca == "wss" {
+				cert, err := tls.X509KeyPair(serverCert, serverKey)
+				require.NoError(t, err)
+				s.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
+			}
+
+			err := s.Start()
+			require.NoError(t, err)
+			defer s.Close()
+
+			h := http.Header{}
+			h.Set("Sec-WebSocket-Protocol", "rtsp.onvif.org")
+			c, _, err := (&websocket.Dialer{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			}).Dial(ca+"://localhost:8554", h) //nolint:bodyclose
+			require.NoError(t, err)
+			defer c.Close() //nolint:errcheck
+
+			rw := &wsreadwriter.ReadWriter{Conn: c}
+			conn := conn.NewConn(bufio.NewReader(rw), rw)
+
+			rres, err := writeReqReadRes(conn, base.Request{
+				Method: base.Describe,
+				URL:    mustParseURL("rtsp://localhost:8554/teststream?param=value"),
+				Header: base.Header{
+					"CSeq": base.HeaderValue{"1"},
+				},
+			})
+			require.NoError(t, err)
+			require.Equal(t, base.StatusNotFound, rres.StatusCode)
+		})
+	}
 }

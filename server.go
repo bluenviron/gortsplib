@@ -109,6 +109,12 @@ type Server struct {
 	// authentication methods.
 	// It defaults to plain and digest+MD5.
 	AuthMethods []auth.Method
+	// period of RTCP sender reports.
+	// It defaults to 10 seconds.
+	SenderReportPeriod time.Duration
+	// period of RTCP receiver reports.
+	// It defaults to 10 seconds.
+	ReceiverReportPeriod time.Duration
 
 	//
 	// Handler (optional)
@@ -130,15 +136,15 @@ type Server struct {
 	// When nil, Listen and tls.NewListener are used in its place.
 	// It defaults to nil.
 	TLSListen func(network string, laddr string, config *tls.Config) (net.Listener, error)
+	// function used to get the current time.
+	// It defaults to time.Now.
+	TimeNow func() time.Time
 
 	//
 	// private
 	//
 
-	timeNow              func() time.Time
-	senderReportPeriod   time.Duration
-	receiverReportPeriod time.Duration
-	checkStreamPeriod    time.Duration
+	checkStreamPeriod time.Duration
 
 	ctx             context.Context
 	ctxCancel       func()
@@ -190,6 +196,12 @@ func (s *Server) Start() error {
 		// since it prevents FFmpeg from authenticating
 		s.AuthMethods = []auth.Method{auth.MethodBasic, auth.MethodDigestMD5}
 	}
+	if s.SenderReportPeriod == 0 {
+		s.SenderReportPeriod = 10 * time.Second
+	}
+	if s.ReceiverReportPeriod == 0 {
+		s.ReceiverReportPeriod = 10 * time.Second
+	}
 
 	// system functions
 	if s.Listen == nil {
@@ -198,17 +210,11 @@ func (s *Server) Start() error {
 	if s.ListenPacket == nil {
 		s.ListenPacket = net.ListenPacket
 	}
+	if s.TimeNow == nil {
+		s.TimeNow = time.Now
+	}
 
 	// private
-	if s.timeNow == nil {
-		s.timeNow = time.Now
-	}
-	if s.senderReportPeriod == 0 {
-		s.senderReportPeriod = 10 * time.Second
-	}
-	if s.receiverReportPeriod == 0 {
-		s.receiverReportPeriod = 10 * time.Second
-	}
 	if s.checkStreamPeriod == 0 {
 		s.checkStreamPeriod = 1 * time.Second
 	}

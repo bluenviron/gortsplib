@@ -138,7 +138,7 @@ func (st *ServerStream) Close() {
 
 // WritePacketRTP writes a RTP packet to all the readers of the stream.
 func (st *ServerStream) WritePacketRTP(medi *description.Media, pkt *rtp.Packet) error {
-	return st.WritePacketRTPWithNTP(medi, pkt, st.Server.timeNow())
+	return st.WritePacketRTPWithNTP(medi, pkt, st.Server.TimeNow())
 }
 
 // WritePacketRTPWithNTP writes a RTP packet to all the readers of the stream.
@@ -322,8 +322,8 @@ func (st *ServerStream) readerAdd(
 
 				for _, ssf := range ssm.formats {
 					smf := &serverMulticastWriterFormat{
-						senderReportPeriod:       st.Server.senderReportPeriod,
-						timeNow:                  st.Server.timeNow,
+						senderReportPeriod:       st.Server.SenderReportPeriod,
+						timeNow:                  st.Server.TimeNow,
 						disableRTCPSenderReports: st.Server.DisableRTCPSenderReports,
 						smm:                      smm,
 						format:                   ssf.format,
@@ -464,7 +464,7 @@ func (st *ServerStream) descForDescribe(
 			var keyMgmtMikey *mikey.Message
 			if st.Server.TLSConfig != nil {
 				var err error
-				keyMgmtMikey, err = contextToMikey(sm.srtpOutCtx)
+				keyMgmtMikey, err = sm.srtpOutCtx.ToMIKEY()
 				if err != nil {
 					return nil, err
 				}

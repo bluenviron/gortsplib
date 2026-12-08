@@ -9,6 +9,7 @@ import (
 
 	"github.com/pion/rtcp"
 
+	"github.com/bluenviron/gortsplib/v5/internal/srtpcontext"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/gortsplib/v5/pkg/headers"
@@ -21,7 +22,7 @@ type serverStreamMedia struct {
 	localSSRCs map[uint8]uint32
 	tlsConfig  *tls.Config
 
-	srtpOutCtx      *wrappedSRTPContext
+	srtpOutCtx      *srtpcontext.Context
 	formats         map[uint8]*serverStreamFormat
 	multicastWriter *serverMulticastWriterMedia
 	bytesSent       atomic.Uint64
@@ -30,17 +31,17 @@ type serverStreamMedia struct {
 
 func (ssm *serverStreamMedia) initialize() error {
 	if ssm.tlsConfig != nil {
-		srtpOutKey := make([]byte, srtpKeyLength)
+		srtpOutKey := make([]byte, srtpcontext.KeyLength)
 		_, err := rand.Read(srtpOutKey)
 		if err != nil {
 			return err
 		}
 
-		ssm.srtpOutCtx = &wrappedSRTPContext{
-			key:   srtpOutKey,
-			ssrcs: ssrcsMapToList(ssm.localSSRCs),
+		ssm.srtpOutCtx = &srtpcontext.Context{
+			Key:   srtpOutKey,
+			SSRCs: ssrcsMapToList(ssm.localSSRCs),
 		}
-		err = ssm.srtpOutCtx.initialize()
+		err = ssm.srtpOutCtx.Initialize()
 		if err != nil {
 			return err
 		}
@@ -114,7 +115,7 @@ func (ssm *serverStreamMedia) writePacketRTCP(pkt rtcp.Packet) error {
 	var encr []byte
 	if ssm.srtpOutCtx != nil {
 		encr = make([]byte, ssm.st.Server.MaxPacketSize)
-		encr, err = ssm.srtpOutCtx.encryptRTCP(encr, plain, nil)
+		encr, err = ssm.srtpOutCtx.EncryptRTCP(encr, plain, nil)
 		if err != nil {
 			return err
 		}

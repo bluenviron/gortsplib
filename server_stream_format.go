@@ -117,7 +117,7 @@ func (ssf *serverStreamFormat) writePacketRTP(pkt *rtp.Packet, ntp time.Time) er
 	var encr []byte
 	if ssf.ssm.srtpOutCtx != nil {
 		encr = make([]byte, ssf.ssm.st.Server.MaxPacketSize)
-		encr, err = ssf.ssm.srtpOutCtx.encryptRTP(encr, plain, &pkt.Header)
+		encr, err = ssf.ssm.srtpOutCtx.EncryptRTP(encr, plain, &pkt.Header)
 		if err != nil {
 			return err
 		}

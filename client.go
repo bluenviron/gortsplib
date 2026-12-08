@@ -27,6 +27,7 @@ import (
 
 	"github.com/bluenviron/gortsplib/v5/internal/asyncprocessor"
 	"github.com/bluenviron/gortsplib/v5/internal/bytecounter"
+	"github.com/bluenviron/gortsplib/v5/internal/srtpcontext"
 	"github.com/bluenviron/gortsplib/v5/pkg/auth"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/conn"
@@ -259,7 +260,7 @@ func generateAnnounceData(
 		}
 
 		if secure {
-			am.srtpOutKey = make([]byte, srtpKeyLength)
+			am.srtpOutKey = make([]byte, srtpcontext.KeyLength)
 			_, err := rand.Read(am.srtpOutKey)
 			if err != nil {
 				return nil, err
@@ -297,16 +298,16 @@ func prepareForAnnounce(
 			// create a temporary Context.
 			// Context is needed to extract ROC, but since client has not started streaming,
 			// ROC is always zero, therefore a temporary Context can be used.
-			srtpCtx := &wrappedSRTPContext{
-				key:   announceDataMedia.srtpOutKey,
-				ssrcs: announceDataFormatSSRCs(announceDataMedia.formats),
+			srtpCtx := &srtpcontext.Context{
+				Key:   announceDataMedia.srtpOutKey,
+				SSRCs: announceDataFormatSSRCs(announceDataMedia.formats),
 			}
-			err := srtpCtx.initialize()
+			err := srtpCtx.Initialize()
 			if err != nil {
 				return err
 			}
 
-			mikeyMsg, err := contextToMikey(srtpCtx)
+			mikeyMsg, err := srtpCtx.ToMIKEY()
 			if err != nil {
 				return err
 			}
@@ -549,6 +550,12 @@ type Client struct {
 	// authentication methods that the client is allowed to use.
 	// It defaults to all methods.
 	AllowedAuthMethods []auth.Method
+	// period of RTCP sender reports.
+	// It defaults to 10 seconds.
+	SenderReportPeriod time.Duration
+	// period of RTCP receiver reports.
+	// It defaults to 5 seconds.
+	ReceiverReportPeriod time.Duration
 
 	//
 	// System functions (all optional)
@@ -566,6 +573,9 @@ type Client struct {
 	// When nil, DialContext and tls.Client are used in its place.
 	// It defaults to nil.
 	DialTLSContext func(ctx context.Context, network string, addr string) (net.Conn, error)
+	// function used to get the current time.
+	// It defaults to time.Now.
+	TimeNow func() time.Time
 
 	//
 	// Callbacks (all optional)
@@ -592,10 +602,7 @@ type Client struct {
 	// private
 	//
 
-	timeNow              func() time.Time
-	senderReportPeriod   time.Duration
-	receiverReportPeriod time.Duration
-	checkTimeoutPeriod   time.Duration
+	checkTimeoutPeriod time.Duration
 
 	ctx                   context.Context
 	ctxCancel             func()
@@ -681,6 +688,13 @@ func (c *Client) Start() error {
 	if c.UDPSourcePortRange == [2]uint16{0, 0} {
 		c.UDPSourcePortRange = [2]uint16{10000, 65535}
 	}
+	if c.SenderReportPeriod == 0 {
+		c.SenderReportPeriod = 10 * time.Second
+	}
+	if c.ReceiverReportPeriod == 0 {
+		// some cameras require a maximum of 5secs between keepalives
+		c.ReceiverReportPeriod = 5 * time.Second
+	}
 
 	// system functions
 	if c.DialContext == nil {
@@ -691,6 +705,9 @@ func (c *Client) Start() error {
 	}
 	if c.ResolveIPAddr == nil {
 		c.ResolveIPAddr = net.ResolveIPAddr
+	}
+	if c.TimeNow == nil {
+		c.TimeNow = time.Now
 	}
 
 	// callbacks
@@ -738,16 +755,6 @@ func (c *Client) Start() error {
 	}
 
 	// private
-	if c.timeNow == nil {
-		c.timeNow = time.Now
-	}
-	if c.senderReportPeriod == 0 {
-		c.senderReportPeriod = 10 * time.Second
-	}
-	if c.receiverReportPeriod == 0 {
-		// some cameras require a maximum of 5secs between keepalives
-		c.receiverReportPeriod = 5 * time.Second
-	}
 	if c.checkTimeoutPeriod == 0 {
 		c.checkTimeoutPeriod = 1 * time.Second
 	}
@@ -1419,7 +1426,7 @@ func (c *Client) atLeastOneUDPPacketHasBeenReceived() bool {
 }
 
 func (c *Client) isInUDPTimeout() bool {
-	now := c.timeNow()
+	now := c.TimeNow()
 	for _, ct := range c.setuppedMedias {
 		lft := time.Unix(ct.udpRTPListener.lastPacketTime.Load(), 0)
 		if now.Sub(lft) < c.ReadTimeout {
@@ -1435,7 +1442,7 @@ func (c *Client) isInUDPTimeout() bool {
 }
 
 func (c *Client) isInTCPTimeout() bool {
-	now := c.timeNow()
+	now := c.TimeNow()
 	lft := time.Unix(c.tcpLastInboundTime.Load(), 0)
 	return now.Sub(lft) >= c.ReadTimeout
 }
@@ -1811,8 +1818,8 @@ func (c *Client) doSetup(
 	var udpRTPListener *clientUDPListener
 	var udpRTCPListener *clientUDPListener
 	var tcpChannel int
-	var srtpInCtx *wrappedSRTPContext
-	var srtpOutCtx *wrappedSRTPContext
+	var srtpInCtx *srtpcontext.Context
+	var srtpOutCtx *srtpcontext.Context
 
 	defer func() {
 		if udpRTPListener != nil {
@@ -1893,7 +1900,7 @@ func (c *Client) doSetup(
 		if c.state == clientStatePreRecord {
 			srtpOutKey = c.announceData[medi].srtpOutKey
 		} else {
-			srtpOutKey = make([]byte, srtpKeyLength)
+			srtpOutKey = make([]byte, srtpcontext.KeyLength)
 			_, err = rand.Read(srtpOutKey)
 			if err != nil {
 				return nil, err
@@ -1903,25 +1910,25 @@ func (c *Client) doSetup(
 		var srtpOutMki []byte
 
 		if c.axisClientManagedKeys {
-			srtpOutMki = make([]byte, mkiLength)
+			srtpOutMki = make([]byte, srtpcontext.MKILength)
 			_, err = rand.Read(srtpOutMki)
 			if err != nil {
 				return nil, err
 			}
 		}
 
-		srtpOutCtx = &wrappedSRTPContext{
-			key:   srtpOutKey,
-			mki:   srtpOutMki,
-			ssrcs: ssrcsMapToList(localSSRCs),
+		srtpOutCtx = &srtpcontext.Context{
+			Key:   srtpOutKey,
+			MKI:   srtpOutMki,
+			SSRCs: ssrcsMapToList(localSSRCs),
 		}
-		err = srtpOutCtx.initialize()
+		err = srtpOutCtx.Initialize()
 		if err != nil {
 			return nil, err
 		}
 
 		var mikeyMsg *mikey.Message
-		mikeyMsg, err = contextToMikey(srtpOutCtx)
+		mikeyMsg, err = srtpOutCtx.ToMIKEY()
 		if err != nil {
 			return nil, err
 		}
@@ -2179,11 +2186,11 @@ func (c *Client) doSetup(
 		// - session SDP attributes (MIKEY)
 		switch {
 		case c.axisClientManagedKeys && isSecure(th.Profile):
-			srtpInCtx = &wrappedSRTPContext{
-				key: srtpOutCtx.key,
-				mki: srtpOutCtx.mki,
+			srtpInCtx = &srtpcontext.Context{
+				Key: srtpOutCtx.Key,
+				MKI: srtpOutCtx.MKI,
 			}
-			err = srtpInCtx.initialize()
+			err = srtpInCtx.Initialize()
 			if err != nil {
 				return nil, err
 			}
@@ -2195,25 +2202,29 @@ func (c *Client) doSetup(
 				return nil, err
 			}
 
-			srtpInCtx, err = mikeyToContext(keyMgmt.MikeyMessage)
+			srtpInCtx = &srtpcontext.Context{}
+			err = srtpInCtx.FromMIKEY(keyMgmt.MikeyMessage)
 			if err != nil {
 				return nil, err
 			}
 
 		case medi.KeyMgmtMikey != nil:
-			srtpInCtx, err = mikeyToContext(medi.KeyMgmtMikey)
+			srtpInCtx = &srtpcontext.Context{}
+			err = srtpInCtx.FromMIKEY(medi.KeyMgmtMikey)
 			if err != nil {
 				return nil, err
 			}
 
 		case medi.KeyMgmtSDES != nil:
-			srtpInCtx, err = sdesToContext(medi.KeyMgmtSDES)
+			srtpInCtx = &srtpcontext.Context{}
+			err = srtpInCtx.FromSDES(medi.KeyMgmtSDES)
 			if err != nil {
 				return nil, err
 			}
 
 		case c.lastDescribeDesc.KeyMgmtMikey != nil:
-			srtpInCtx, err = mikeyToContext(c.lastDescribeDesc.KeyMgmtMikey)
+			srtpInCtx = &srtpcontext.Context{}
+			err = srtpInCtx.FromMIKEY(c.lastDescribeDesc.KeyMgmtMikey)
 			if err != nil {
 				return nil, err
 			}
@@ -2359,7 +2370,7 @@ func (c *Client) doPlay(ra *headers.Range) (*base.Response, error) {
 				buf, _ := (&rtp.Packet{Header: rtp.Header{Version: 2}}).Marshal()
 				if cm.srtpOutCtx != nil {
 					encr := make([]byte, cm.c.MaxPacketSize)
-					encr, err = cm.srtpOutCtx.encryptRTP(encr, buf, nil)
+					encr, err = cm.srtpOutCtx.EncryptRTP(encr, buf, nil)
 					if err != nil {
 						return nil, err
 					}
@@ -2373,7 +2384,7 @@ func (c *Client) doPlay(ra *headers.Range) (*base.Response, error) {
 				buf, _ = (&rtcp.ReceiverReport{}).Marshal()
 				if cm.srtpOutCtx != nil {
 					encr := make([]byte, cm.c.MaxPacketSize)
-					encr, err = cm.srtpOutCtx.encryptRTCP(encr, buf, nil)
+					encr, err = cm.srtpOutCtx.EncryptRTCP(encr, buf, nil)
 					if err != nil {
 						return nil, err
 					}
@@ -2572,7 +2583,7 @@ func (c *Client) OnPacketRTCP(medi *description.Media, cb OnPacketRTCPFunc) {
 
 // WritePacketRTP writes a RTP packet to the server.
 func (c *Client) WritePacketRTP(medi *description.Media, pkt *rtp.Packet) error {
-	return c.WritePacketRTPWithNTP(medi, pkt, c.timeNow())
+	return c.WritePacketRTPWithNTP(medi, pkt, c.TimeNow())
 }
 
 // WritePacketRTPWithNTP writes a RTP packet to the server.
