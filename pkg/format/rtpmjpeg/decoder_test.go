@@ -311,3 +311,24 @@ func TestDecodeErrorEmptyContinuation(t *testing.T) {
 	_, err = d.Decode(mjpegPacket(2, 3, nil))
 	require.EqualError(t, err, "empty fragment")
 }
+
+func TestDecodeErrorImageTooBig(t *testing.T) {
+	var d rtpmjpeg.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	chunk := make([]byte, 1400)
+
+	_, err = d.Decode(mjpegPacket(0, 0, chunk))
+	require.ErrorIs(t, err, rtpmjpeg.ErrMorePacketsNeeded)
+
+	for i := 1; i < 10000; i++ {
+		_, err = d.Decode(mjpegPacket(uint16(i), i*len(chunk), chunk))
+		if !errors.Is(err, rtpmjpeg.ErrMorePacketsNeeded) {
+			require.ErrorContains(t, err, "image size")
+			return
+		}
+	}
+
+	t.Fatal("size limit not enforced")
+}

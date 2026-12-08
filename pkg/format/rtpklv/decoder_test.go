@@ -189,3 +189,35 @@ func TestDecodeUnitsAreNotReused(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeErrorUnitTooBig(t *testing.T) {
+	var d rtpklv.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	start := make([]byte, 1400)
+	copy(start, []byte{0x06, 0x0e, 0x2b, 0x34})
+	copy(start[16:], []byte{0x84, 0xff, 0xff, 0xff, 0xff})
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 0, Timestamp: 1},
+		Payload: start,
+	})
+	require.ErrorContains(t, err, "KLV unit size")
+}
+
+func TestDecodeErrorUnitLengthOverflow(t *testing.T) {
+	var d rtpklv.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	start := make([]byte, 100)
+	copy(start, []byte{0x06, 0x0e, 0x2b, 0x34})
+	copy(start[16:], []byte{0x88, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff})
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 0, Timestamp: 1},
+		Payload: start,
+	})
+	require.ErrorContains(t, err, "KLV unit size")
+}

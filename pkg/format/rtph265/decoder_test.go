@@ -314,6 +314,48 @@ func TestDecodeErrorNALUSize(t *testing.T) {
 	require.EqualError(t, err, "NALU size (8388802) is too big, maximum is 8388608")
 }
 
+func TestDecodeErrorNALUSizeDiscardsBufferedAU(t *testing.T) {
+	var d rtph265.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{Timestamp: 1},
+		Payload: []byte{byte(h265.NALUType_TRAIL_R << 1), 0x01, 0x88},
+	})
+	require.ErrorIs(t, err, rtph265.ErrMorePacketsNeeded)
+
+	seq := uint16(1)
+
+	for i := 0; ; i++ {
+		flags := byte(0)
+		if i == 0 {
+			flags = 0b10000000
+		}
+
+		_, err = d.Decode(&rtp.Packet{
+			Header: rtp.Header{SequenceNumber: seq, Timestamp: 1},
+			Payload: append(
+				[]byte{byte(h265.NALUType_FragmentationUnit << 1), 0, flags},
+				bytes.Repeat([]byte{1}, 1400)...,
+			),
+		})
+		seq++
+
+		if !errors.Is(err, rtph265.ErrMorePacketsNeeded) {
+			require.ErrorContains(t, err, "is too big")
+			break
+		}
+	}
+
+	au, err := d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: seq, Timestamp: 1, Marker: true},
+		Payload: []byte{byte(h265.NALUType_TRAIL_R << 1), 0x01, 0x99},
+	})
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{{byte(h265.NALUType_TRAIL_R << 1), 0x01, 0x99}}, au)
+}
+
 func TestDecodeErrorNALUCount(t *testing.T) {
 	var d rtph265.Decoder
 	err := d.Init()
