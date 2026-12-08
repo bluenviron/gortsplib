@@ -42,12 +42,6 @@ func serverStreamExtractExistingSSRCs(medias map[*description.Media]*serverStrea
 	return ret
 }
 
-type serverStreamUDPPortKey struct {
-	ip   string
-	zone string
-	port int
-}
-
 // StreamMediaMulticastParams used to request specific Multicast configuration for each media in a stream
 type StreamMediaMulticastParams struct {
 	IP       net.IP
@@ -75,8 +69,6 @@ type ServerStream struct {
 	readers              map[*ServerSession]struct{}
 	multicastReaderCount int
 	activeUnicastReaders map[*ServerSession]struct{}
-	udpPortOwners        map[serverStreamUDPPortKey]struct{}
-	udpPortsByReader     map[*ServerSession][]serverStreamUDPPortKey
 	medias               map[*description.Media]*serverStreamMedia
 	closed               bool
 }
@@ -89,8 +81,6 @@ func (st *ServerStream) Initialize() error {
 
 	st.readers = make(map[*ServerSession]struct{})
 	st.activeUnicastReaders = make(map[*ServerSession]struct{})
-	st.udpPortOwners = make(map[serverStreamUDPPortKey]struct{})
-	st.udpPortsByReader = make(map[*ServerSession][]serverStreamUDPPortKey)
 
 	st.medias = make(map[*description.Media]*serverStreamMedia, len(st.Desc.Medias))
 
@@ -248,10 +238,7 @@ func (st *ServerStream) Stats() *ServerStreamStats {
 	}
 }
 
-func (st *ServerStream) readerAdd(
-	ss *ServerSession,
-	clientPorts *[2]int,
-) error {
+func (st *ServerStream) readerAdd(ss *ServerSession) error {
 	st.mutex.Lock()
 	defer st.mutex.Unlock()
 
@@ -259,14 +246,7 @@ func (st *ServerStream) readerAdd(
 		return liberrors.ErrServerStreamClosed{}
 	}
 
-	switch ss.setuppedTransport.Protocol {
-	case ProtocolUDP:
-		err := st.reserveUDPPortUnsafe(ss, clientPorts[0])
-		if err != nil {
-			return err
-		}
-
-	case ProtocolUDPMulticast:
+	if ss.setuppedTransport.Protocol == ProtocolUDPMulticast {
 		if st.multicastReaderCount == 0 {
 			for i, medi := range st.Desc.Medias {
 				ssm := st.medias[medi]
@@ -342,41 +322,6 @@ func (st *ServerStream) readerAdd(
 	return nil
 }
 
-func (st *ServerStream) reserveUDPPortUnsafe(ss *ServerSession, port int) error {
-	key := serverStreamUDPPortKey{
-		ip:   ss.author.ip().String(),
-		zone: ss.author.zone(),
-		port: port,
-	}
-
-	if _, ok := st.udpPortOwners[key]; ok {
-		return liberrors.ErrServerUDPPortsAlreadyInUse{Port: port}
-	}
-
-	st.udpPortOwners[key] = struct{}{}
-	st.udpPortsByReader[ss] = append(st.udpPortsByReader[ss], key)
-
-	return nil
-}
-
-func (st *ServerStream) readerReserveUDPPort(ss *ServerSession, port int) error {
-	st.mutex.Lock()
-	defer st.mutex.Unlock()
-
-	if st.closed {
-		return liberrors.ErrServerStreamClosed{}
-	}
-
-	return st.reserveUDPPortUnsafe(ss, port)
-}
-
-func (st *ServerStream) releaseUDPPortsUnsafe(ss *ServerSession) {
-	for _, key := range st.udpPortsByReader[ss] {
-		delete(st.udpPortOwners, key)
-	}
-	delete(st.udpPortsByReader, ss)
-}
-
 func (st *ServerStream) readerRemove(ss *ServerSession) {
 	st.mutex.Lock()
 	defer st.mutex.Unlock()
@@ -390,7 +335,6 @@ func (st *ServerStream) readerRemove(ss *ServerSession) {
 
 func (st *ServerStream) readerRemoveUnsafe(ss *ServerSession) {
 	delete(st.readers, ss)
-	st.releaseUDPPortsUnsafe(ss)
 
 	if ss.setuppedTransport.Protocol == ProtocolUDPMulticast {
 		st.multicastReaderCount--
@@ -414,7 +358,7 @@ func (st *ServerStream) readerSetActive(ss *ServerSession) {
 	if ss.setuppedTransport.Protocol == ProtocolUDPMulticast {
 		for medi, sm := range ss.setuppedMedias {
 			streamMedia := st.medias[medi]
-			streamMedia.multicastWriter.rtcpl.addClient(
+			streamMedia.multicastWriter.rtcpl.activateClient(
 				ss.author.ip(), streamMedia.multicastWriter.rtcpl.port(), sm.readPacketRTCPUDPPlay)
 		}
 	} else {

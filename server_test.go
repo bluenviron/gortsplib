@@ -1948,6 +1948,8 @@ type udpPortsTestEnv struct {
 	medias   int
 }
 
+const udpPortsOtherStreamPath = "otherstream"
+
 func newUDPPortsTestEnv(t *testing.T, medias int) *udpPortsTestEnv {
 	t.Helper()
 
@@ -1955,13 +1957,17 @@ func newUDPPortsTestEnv(t *testing.T, medias int) *udpPortsTestEnv {
 	env := &udpPortsTestEnv{rtspPort: freeTCPPort(t), medias: medias}
 
 	var stream *gortsplib.ServerStream
+	var otherStream *gortsplib.ServerStream
 
 	s := &gortsplib.Server{
 		Handler: &testServerHandler{
 			onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{StatusCode: base.StatusOK}, stream, nil
 			},
-			onSetup: func(_ *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
+			onSetup: func(ctx *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
+				if ctx.Path == udpPortsOtherStreamPath {
+					return &base.Response{StatusCode: base.StatusOK}, otherStream, nil
+				}
 				return &base.Response{StatusCode: base.StatusOK}, stream, nil
 			},
 		},
@@ -1984,6 +1990,10 @@ func newUDPPortsTestEnv(t *testing.T, medias int) *udpPortsTestEnv {
 	require.NoError(t, stream.Initialize())
 	t.Cleanup(stream.Close)
 
+	otherStream = &gortsplib.ServerStream{Server: s, Desc: desc}
+	require.NoError(t, otherStream.Initialize())
+	t.Cleanup(otherStream.Close)
+
 	return env
 }
 
@@ -1991,6 +2001,7 @@ type udpPortsTestClient struct {
 	nconn   net.Conn
 	conn    *conn.Conn
 	env     *udpPortsTestEnv
+	path    string
 	session string
 	cseq    int
 }
@@ -2000,13 +2011,18 @@ func (env *udpPortsTestEnv) dial(t *testing.T) *udpPortsTestClient {
 	nconn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(env.rtspPort)))
 	require.NoError(t, err)
 	t.Cleanup(func() { nconn.Close() })
-	return &udpPortsTestClient{nconn: nconn, conn: conn.NewConn(bufio.NewReader(nconn), nconn), env: env}
+	return &udpPortsTestClient{
+		nconn: nconn,
+		conn:  conn.NewConn(bufio.NewReader(nconn), nconn),
+		env:   env,
+		path:  "teststream",
+	}
 }
 
 func (c *udpPortsTestClient) setup(trackID int, rtpPort int) (*base.Response, error) {
 	c.cseq++
 
-	u, err := base.ParseURL(fmt.Sprintf("rtsp://127.0.0.1:%d/teststream/trackID=%d", c.env.rtspPort, trackID))
+	u, err := base.ParseURL(fmt.Sprintf("rtsp://127.0.0.1:%d/%s/trackID=%d", c.env.rtspPort, c.path, trackID))
 	if err != nil {
 		return nil, err
 	}
@@ -2079,6 +2095,20 @@ func TestServerStreamUDPPortsLaterTrackConflict(t *testing.T) {
 	require.Equal(t, base.StatusOK, res.StatusCode)
 
 	res, err = b.setup(1, 40000)
+	require.NoError(t, err)
+	require.Equal(t, base.StatusBadRequest, res.StatusCode)
+}
+
+func TestServerStreamUDPPortsDifferentStreamsConflict(t *testing.T) {
+	env := newUDPPortsTestEnv(t, 1)
+
+	res, err := env.dial(t).setup(0, 40000)
+	require.NoError(t, err)
+	require.Equal(t, base.StatusOK, res.StatusCode)
+
+	other := env.dial(t)
+	other.path = udpPortsOtherStreamPath
+	res, err = other.setup(0, 40000)
 	require.NoError(t, err)
 	require.Equal(t, base.StatusBadRequest, res.StatusCode)
 }
