@@ -1,11 +1,11 @@
-package writebuffer
+package udpbufsize
 
 import (
 	"fmt"
 	"syscall"
 )
 
-func setWriteBufferRawInControl(fd uintptr, size int) error {
+func setWriteSizeRawInControl(fd uintptr, size int) error {
 	err := syscall.SetsockoptInt(syscall.Handle(fd), syscall.SOL_SOCKET, syscall.SO_SNDBUF, size)
 	if err != nil {
 		return err

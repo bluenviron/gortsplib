@@ -7,7 +7,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bluenviron/gortsplib/v5/pkg/writebuffer"
+	"github.com/bluenviron/gortsplib/v5/pkg/udpbufsize"
 )
 
 // multiConn is a multicast connection
@@ -189,7 +189,7 @@ func (c *multiConn) SetReadBuffer(bytes int) error {
 // SetWriteBuffer implements Conn.
 func (c *multiConn) SetWriteBuffer(bytes int) error {
 	for _, file := range c.writeFiles {
-		err := writebuffer.SetWriteBufferRaw(&rawConn{fd: file.Fd()}, bytes)
+		err := udpbufsize.SetWriteSizeRaw(&rawConn{fd: file.Fd()}, bytes)
 		if err != nil {
 			return err
 		}
