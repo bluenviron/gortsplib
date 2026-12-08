@@ -2621,7 +2621,8 @@ func (c *Client) PacketPTS(medi *description.Media, pkt *rtp.Packet) (int64, boo
 }
 
 // PacketNTP returns the NTP (absolute timestamp) of an inbound RTP packet.
-// The NTP is computed from RTCP sender reports.
+// The NTP is computed from RTCP sender reports or,
+// before the first one, from the RFC 6051 NTP-64 header extension.
 func (c *Client) PacketNTP(medi *description.Media, pkt *rtp.Packet) (time.Time, bool) {
 	cm := c.setuppedMedias[medi]
 	ct := cm.formats[pkt.PayloadType]
