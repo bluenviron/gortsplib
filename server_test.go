@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/auth"
@@ -1950,4 +1953,236 @@ func TestServerStreamH264PacketizationMode0UDPReject(t *testing.T) {
 	err = stream.Initialize()
 	require.Error(t, err)
 	require.EqualError(t, err, "H264 packetization-mode=0 is not supported by the server")
+}
+
+func freeTCPPort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+func freeUDPPair(t *testing.T) (int, int) {
+	t.Helper()
+	for range 100 {
+		l1, err := net.ListenPacket("udp", "127.0.0.1:0")
+		require.NoError(t, err)
+		port := l1.LocalAddr().(*net.UDPAddr).Port
+		if port%2 != 0 {
+			l1.Close()
+			continue
+		}
+		l2, err := net.ListenPacket("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port+1)))
+		l1.Close()
+		if err == nil {
+			l2.Close()
+			return port, port + 1
+		}
+	}
+	t.Fatal("unable to find free UDP ports")
+	return 0, 0
+}
+
+type udpPortsTestEnv struct {
+	rtspPort int
+	medias   int
+}
+
+func newUDPPortsTestEnv(t *testing.T, medias int) *udpPortsTestEnv {
+	t.Helper()
+
+	rtp, rtcp := freeUDPPair(t)
+	env := &udpPortsTestEnv{rtspPort: freeTCPPort(t), medias: medias}
+
+	var stream *ServerStream
+
+	s := &Server{
+		Handler: &testServerHandler{
+			onDescribe: func(_ *ServerHandlerOnDescribeCtx) (*base.Response, *ServerStream, error) {
+				return &base.Response{StatusCode: base.StatusOK}, stream, nil
+			},
+			onSetup: func(_ *ServerHandlerOnSetupCtx) (*base.Response, *ServerStream, error) {
+				return &base.Response{StatusCode: base.StatusOK}, stream, nil
+			},
+		},
+		RTSPAddress:    net.JoinHostPort("127.0.0.1", strconv.Itoa(env.rtspPort)),
+		UDPRTPAddress:  net.JoinHostPort("127.0.0.1", strconv.Itoa(rtp)),
+		UDPRTCPAddress: net.JoinHostPort("127.0.0.1", strconv.Itoa(rtcp)),
+	}
+	require.NoError(t, s.Start())
+	t.Cleanup(s.Close)
+
+	desc := &description.Session{}
+	for range medias {
+		desc.Medias = append(desc.Medias, &description.Media{
+			Type:    description.MediaTypeAudio,
+			Formats: []format.Format{&format.G711{MULaw: true}},
+		})
+	}
+
+	stream = &ServerStream{Server: s, Desc: desc}
+	require.NoError(t, stream.Initialize())
+	t.Cleanup(stream.Close)
+
+	return env
+}
+
+type udpPortsTestClient struct {
+	nconn   net.Conn
+	conn    *conn.Conn
+	env     *udpPortsTestEnv
+	session string
+	cseq    int
+}
+
+func (env *udpPortsTestEnv) dial(t *testing.T) *udpPortsTestClient {
+	t.Helper()
+	nconn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(env.rtspPort)))
+	require.NoError(t, err)
+	t.Cleanup(func() { nconn.Close() })
+	return &udpPortsTestClient{nconn: nconn, conn: conn.NewConn(bufio.NewReader(nconn), nconn), env: env}
+}
+
+func (c *udpPortsTestClient) setup(trackID int, rtpPort int) (*base.Response, error) {
+	c.cseq++
+
+	u, err := base.ParseURL(fmt.Sprintf("rtsp://127.0.0.1:%d/teststream/trackID=%d", c.env.rtspPort, trackID))
+	if err != nil {
+		return nil, err
+	}
+
+	th := &headers.Transport{
+		Delivery:    new(headers.TransportDeliveryUnicast),
+		Mode:        new(headers.TransportModePlay),
+		Protocol:    headers.TransportProtocolUDP,
+		ClientPorts: &[2]int{rtpPort, rtpPort + 1},
+	}
+
+	h := base.Header{
+		"CSeq":      base.HeaderValue{strconv.Itoa(c.cseq)},
+		"Transport": th.Marshal(),
+	}
+	if c.session != "" {
+		h["Session"] = base.HeaderValue{c.session}
+	}
+
+	err = c.conn.WriteRequest(&base.Request{Method: base.Setup, URL: u, Header: h})
+	if err != nil {
+		return nil, err
+	}
+
+	var res *base.Response
+	for res == nil {
+		var what any
+		what, err = c.conn.Read()
+		if err != nil {
+			return nil, err
+		}
+		res, _ = what.(*base.Response)
+	}
+
+	if res.StatusCode == base.StatusOK && c.session == "" {
+		var sx headers.Session
+		err = sx.Unmarshal(res.Header["Session"])
+		if err != nil {
+			return nil, err
+		}
+		c.session = sx.Session
+	}
+
+	return res, nil
+}
+
+func TestServerStreamUDPPortsSameIPInitialSetup(t *testing.T) {
+	env := newUDPPortsTestEnv(t, 2)
+
+	res, err := env.dial(t).setup(0, 40000)
+	require.NoError(t, err)
+	require.Equal(t, base.StatusOK, res.StatusCode)
+
+	res, err = env.dial(t).setup(0, 40000)
+	require.NoError(t, err)
+	require.Equal(t, base.StatusBadRequest, res.StatusCode)
+}
+
+func TestServerStreamUDPPortsLaterTrackConflict(t *testing.T) {
+	env := newUDPPortsTestEnv(t, 2)
+
+	a := env.dial(t)
+	res, err := a.setup(0, 40000)
+	require.NoError(t, err)
+	require.Equal(t, base.StatusOK, res.StatusCode)
+
+	b := env.dial(t)
+	res, err = b.setup(0, 40010)
+	require.NoError(t, err)
+	require.Equal(t, base.StatusOK, res.StatusCode)
+
+	res, err = b.setup(1, 40000)
+	require.NoError(t, err)
+	require.Equal(t, base.StatusBadRequest, res.StatusCode)
+}
+
+func TestServerStreamUDPPortsReleasedOnClose(t *testing.T) {
+	env := newUDPPortsTestEnv(t, 1)
+
+	a := env.dial(t)
+	res, err := a.setup(0, 40000)
+	require.NoError(t, err)
+	require.Equal(t, base.StatusOK, res.StatusCode)
+
+	a.nconn.Close()
+
+	require.Eventually(t, func() bool {
+		res2, err2 := env.dial(t).setup(0, 40000)
+		return err2 == nil && res2.StatusCode == base.StatusOK
+	}, 5*time.Second, 50*time.Millisecond)
+}
+
+func TestServerStreamUDPPortsConcurrentSetup(t *testing.T) {
+	const (
+		medias   = 32
+		sessions = 12
+		scanners = 6
+	)
+
+	env := newUDPPortsTestEnv(t, medias)
+
+	clients := make([]*udpPortsTestClient, sessions)
+	for i := range clients {
+		clients[i] = env.dial(t)
+		res, err := clients[i].setup(0, 20000+i*1000)
+		require.NoError(t, err)
+		require.Equal(t, base.StatusOK, res.StatusCode)
+	}
+
+	var wg sync.WaitGroup
+
+	for i, c := range clients {
+		wg.Go(func() {
+			for track := 1; track < medias; track++ {
+				res, err := c.setup(track, 20000+i*1000+track*2)
+				if !assert.NoError(t, err) {
+					return
+				}
+				assert.Equal(t, base.StatusOK, res.StatusCode)
+			}
+		})
+	}
+
+	for i := range scanners {
+		wg.Go(func() {
+			for j := range 20 {
+				c := env.dial(t)
+				res, err := c.setup(0, 45000+i*200+j*2)
+				if !assert.NoError(t, err) {
+					return
+				}
+				assert.Equal(t, base.StatusOK, res.StatusCode)
+			}
+		})
+	}
+
+	wg.Wait()
 }

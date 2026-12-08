@@ -42,6 +42,12 @@ func serverStreamExtractExistingSSRCs(medias map[*description.Media]*serverStrea
 	return ret
 }
 
+type serverStreamUDPPortKey struct {
+	ip   string
+	zone string
+	port int
+}
+
 // StreamMediaMulticastParams used to request specific Multicast configuration for each media in a stream
 type StreamMediaMulticastParams struct {
 	IP       net.IP
@@ -69,6 +75,8 @@ type ServerStream struct {
 	readers              map[*ServerSession]struct{}
 	multicastReaderCount int
 	activeUnicastReaders map[*ServerSession]struct{}
+	udpPortOwners        map[serverStreamUDPPortKey]struct{}
+	udpPortsByReader     map[*ServerSession][]serverStreamUDPPortKey
 	medias               map[*description.Media]*serverStreamMedia
 	closed               bool
 }
@@ -81,6 +89,8 @@ func (st *ServerStream) Initialize() error {
 
 	st.readers = make(map[*ServerSession]struct{})
 	st.activeUnicastReaders = make(map[*ServerSession]struct{})
+	st.udpPortOwners = make(map[serverStreamUDPPortKey]struct{})
+	st.udpPortsByReader = make(map[*ServerSession][]serverStreamUDPPortKey)
 
 	st.medias = make(map[*description.Media]*serverStreamMedia, len(st.Desc.Medias))
 
@@ -251,17 +261,9 @@ func (st *ServerStream) readerAdd(
 
 	switch ss.setuppedTransport.Protocol {
 	case ProtocolUDP:
-		// check whether UDP ports and IP are already assigned to another reader
-		for r := range st.readers {
-			if r.setuppedTransport.Protocol == ProtocolUDP &&
-				r.author.ip().Equal(ss.author.ip()) &&
-				r.author.zone() == ss.author.zone() {
-				for _, rt := range r.setuppedMedias {
-					if rt.udpRTPReadPort == clientPorts[0] {
-						return liberrors.ErrServerUDPPortsAlreadyInUse{Port: rt.udpRTPReadPort}
-					}
-				}
-			}
+		err := st.reserveUDPPortUnsafe(ss, clientPorts[0])
+		if err != nil {
+			return err
 		}
 
 	case ProtocolUDPMulticast:
@@ -340,6 +342,41 @@ func (st *ServerStream) readerAdd(
 	return nil
 }
 
+func (st *ServerStream) reserveUDPPortUnsafe(ss *ServerSession, port int) error {
+	key := serverStreamUDPPortKey{
+		ip:   ss.author.ip().String(),
+		zone: ss.author.zone(),
+		port: port,
+	}
+
+	if _, ok := st.udpPortOwners[key]; ok {
+		return liberrors.ErrServerUDPPortsAlreadyInUse{Port: port}
+	}
+
+	st.udpPortOwners[key] = struct{}{}
+	st.udpPortsByReader[ss] = append(st.udpPortsByReader[ss], key)
+
+	return nil
+}
+
+func (st *ServerStream) readerReserveUDPPort(ss *ServerSession, port int) error {
+	st.mutex.Lock()
+	defer st.mutex.Unlock()
+
+	if st.closed {
+		return liberrors.ErrServerStreamClosed{}
+	}
+
+	return st.reserveUDPPortUnsafe(ss, port)
+}
+
+func (st *ServerStream) releaseUDPPortsUnsafe(ss *ServerSession) {
+	for _, key := range st.udpPortsByReader[ss] {
+		delete(st.udpPortOwners, key)
+	}
+	delete(st.udpPortsByReader, ss)
+}
+
 func (st *ServerStream) readerRemove(ss *ServerSession) {
 	st.mutex.Lock()
 	defer st.mutex.Unlock()
@@ -353,6 +390,7 @@ func (st *ServerStream) readerRemove(ss *ServerSession) {
 
 func (st *ServerStream) readerRemoveUnsafe(ss *ServerSession) {
 	delete(st.readers, ss)
+	st.releaseUDPPortsUnsafe(ss)
 
 	if ss.setuppedTransport.Protocol == ProtocolUDPMulticast {
 		st.multicastReaderCount--

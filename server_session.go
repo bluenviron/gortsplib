@@ -1160,6 +1160,15 @@ func (ss *ServerSession) handleRequestInner(sc *ServerConn, req *base.Request) (
 						StatusCode: base.StatusBadRequest,
 					}, err
 				}
+			} else if ss.state == ServerSessionStatePrePlay && protocol == ProtocolUDP {
+				err = stream.readerReserveUDPPort(ss, inTH.ClientPorts[0])
+				if err != nil {
+					ss.propsMutex.Unlock()
+
+					return &base.Response{
+						StatusCode: base.StatusBadRequest,
+					}, err
+				}
 			}
 
 			var udpRTPReadPort int
