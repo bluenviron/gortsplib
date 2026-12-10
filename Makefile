@@ -1,5 +1,5 @@
 BASE_IMAGE = golang:1.27-alpine3.24
-LINT_IMAGE = golangci/golangci-lint:v2.15.0
+LINT_IMAGE = golangci/golangci-lint:v2.16.0
 NODE_IMAGE = node:26-alpine3.24
 
 .PHONY: $(shell ls)
