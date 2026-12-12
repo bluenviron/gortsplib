@@ -1122,3 +1122,48 @@ func FuzzSessionUnmarshal(f *testing.F) {
 		require.NoError(t, err)
 	})
 }
+
+func TestSessionUnmarshalSkipsInvalidMedia(t *testing.T) {
+	sd, err := sdpunmarshaler.Unmarshal([]byte("v=0\r\n" +
+		"o=- 0 0 IN IP4 192.168.1.64\r\n" +
+		"s=Media Presentation\r\n" +
+		"c=IN IP4 0.0.0.0\r\n" +
+		"t=0 0\r\n" +
+		"a=control:*\r\n" +
+		"m=application 0 RTP/AVP 29883064\r\n" +
+		"a=control:trackID=1\r\n" +
+		"a=rtpmap:29883064 vnd.onvif.metadata/90000\r\n" +
+		"m=video 0 RTP/AVP 96\r\n" +
+		"a=control:trackID=2\r\n" +
+		"a=rtpmap:96 H264/90000\r\n" +
+		"a=fmtp:96 packetization-mode=1\r\n"))
+	require.NoError(t, err)
+
+	var desc description.Session
+	err = desc.Unmarshal2(sd)
+	require.NoError(t, err)
+	require.Len(t, desc.Medias, 1)
+	require.Equal(t, description.MediaTypeVideo, desc.Medias[0].Type)
+	require.Equal(t, "trackID=2", desc.Medias[0].Control)
+	require.Equal(t, []format.Format{&format.H264{
+		PayloadTyp:        96,
+		PacketizationMode: 1,
+	}}, desc.Medias[0].Formats)
+}
+
+func TestSessionUnmarshalAllMediasInvalid(t *testing.T) {
+	sd, err := sdpunmarshaler.Unmarshal([]byte("v=0\r\n" +
+		"o=- 0 0 IN IP4 192.168.1.64\r\n" +
+		"s=Media Presentation\r\n" +
+		"c=IN IP4 0.0.0.0\r\n" +
+		"t=0 0\r\n" +
+		"m=application 0 RTP/AVP 29883064\r\n" +
+		"a=control:trackID=1\r\n" +
+		"a=rtpmap:29883064 vnd.onvif.metadata/90000\r\n"))
+	require.NoError(t, err)
+
+	var desc description.Session
+	err = desc.Unmarshal2(sd)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "media 1 is invalid")
+}
