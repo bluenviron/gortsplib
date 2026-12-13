@@ -221,3 +221,116 @@ func TestDecodeErrorUnitLengthOverflow(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "KLV unit size")
 }
+
+func TestDecodeSequenceGapOutsideUnit(t *testing.T) {
+	unit := append([]byte{0x06, 0x0e, 0x2b, 0x34}, make([]byte, 12)...)
+	unit = append(unit, 0x01, 0xAA)
+
+	var d rtpklv.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, SequenceNumber: 10, Timestamp: 1000},
+		Payload: []byte{1, 2, 3, 4},
+	})
+	require.Equal(t, rtpklv.ErrNonStartingPacketAndNoPrevious, err)
+
+	got, err := d.Decode(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, Marker: true, SequenceNumber: 15, Timestamp: 2000},
+		Payload: unit,
+	})
+	require.NoError(t, err)
+	require.Equal(t, unit, got)
+}
+
+func TestDecodeSequenceGapInsideUnit(t *testing.T) {
+	unit := append([]byte{0x06, 0x0e, 0x2b, 0x34}, make([]byte, 12)...)
+	unit = append(unit, 0x04, 0xAA, 0xBB, 0xCC, 0xDD)
+
+	var d rtpklv.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, SequenceNumber: 10, Timestamp: 1000},
+		Payload: unit[:18],
+	})
+	require.Equal(t, rtpklv.ErrMorePacketsNeeded, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, Marker: true, SequenceNumber: 12, Timestamp: 1000},
+		Payload: unit[18:],
+	})
+	require.Error(t, err)
+}
+
+func TestDecodeStartPacketDuringAssembly(t *testing.T) {
+	unit := append([]byte{0x06, 0x0e, 0x2b, 0x34}, make([]byte, 12)...)
+	unit = append(unit, 0x04, 0xAA, 0xBB, 0xCC, 0xDD)
+
+	var d rtpklv.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, SequenceNumber: 10, Timestamp: 1000},
+		Payload: unit[:18],
+	})
+	require.Equal(t, rtpklv.ErrMorePacketsNeeded, err)
+
+	got, err := d.Decode(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, Marker: true, SequenceNumber: 20, Timestamp: 2000},
+		Payload: unit,
+	})
+	require.NoError(t, err)
+	require.Equal(t, unit, got)
+}
+
+func TestDecodeContinuationStartingWithKLVPrefix(t *testing.T) {
+	nested := []byte{0x06, 0x0e, 0x2b, 0x34, 0x01, 0x02}
+	unit := append([]byte{0x06, 0x0e, 0x2b, 0x34}, make([]byte, 12)...)
+	unit = append(unit, byte(len(nested)))
+	unit = append(unit, nested...)
+
+	var d rtpklv.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, SequenceNumber: 10, Timestamp: 1000},
+		Payload: unit[:17],
+	})
+	require.Equal(t, rtpklv.ErrMorePacketsNeeded, err)
+
+	got, err := d.Decode(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, Marker: true, SequenceNumber: 11, Timestamp: 1000},
+		Payload: unit[17:],
+	})
+	require.NoError(t, err)
+	require.Equal(t, unit, got)
+}
+
+func TestDecodeSequenceGapWithKLVPrefixInSameUnit(t *testing.T) {
+	nested := []byte{0x06, 0x0e, 0x2b, 0x34, 0x01, 0x02}
+	unit := append([]byte{0x06, 0x0e, 0x2b, 0x34}, make([]byte, 12)...)
+	unit = append(unit, byte(4+len(nested)))
+	unit = append(unit, 0xAA, 0xBB, 0xCC, 0xDD)
+	unit = append(unit, nested...)
+
+	var d rtpklv.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, SequenceNumber: 10, Timestamp: 1000},
+		Payload: unit[:17],
+	})
+	require.Equal(t, rtpklv.ErrMorePacketsNeeded, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, Marker: true, SequenceNumber: 12, Timestamp: 1000},
+		Payload: unit[21:],
+	})
+	require.ErrorContains(t, err, "RTP packet is missing")
+}
