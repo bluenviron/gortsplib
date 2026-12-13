@@ -230,10 +230,21 @@ func (d *Decoder) decodeNALUs(pkt *rtp.Packet) ([][]byte, error) {
 
 // Decode decodes an access unit from a RTP packet.
 // On success, the access unit contains at least one NALU, each with at least one byte.
+//
+// Deprecated: use Decode2, that also returns the RTP timestamp of the access unit.
 func (d *Decoder) Decode(pkt *rtp.Packet) ([][]byte, error) {
+	au, _, err := d.Decode2(pkt)
+	return au, err
+}
+
+// Decode2 decodes an access unit from a RTP packet.
+// It also returns the RTP timestamp of the access unit, that can be different
+// from the timestamp of the input packet.
+// On success, the access unit contains at least one NALU, each with at least one byte.
+func (d *Decoder) Decode2(pkt *rtp.Packet) ([][]byte, uint32, error) {
 	nalus, err := d.decodeNALUs(pkt)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	l := len(nalus)
 
@@ -249,16 +260,16 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([][]byte, error) {
 
 		err = d.addToFrameBuffer(nalus, l, pkt.Timestamp)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	} else {
 		err = d.addToFrameBuffer(nalus, l, pkt.Timestamp)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 
 		if !pkt.Marker {
-			return nil, ErrMorePacketsNeeded
+			return nil, 0, ErrMorePacketsNeeded
 		}
 
 		ret = d.frameBuffer
@@ -270,7 +281,7 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([][]byte, error) {
 	// These cause problems in downstream components (DTS extractor, recorder).
 	if auIsOnlySEI(ret) {
 		if d.lastNonSEIReceived && retTimestamp == d.lastNonSEITimestamp {
-			return nil, ErrMorePacketsNeeded
+			return nil, 0, ErrMorePacketsNeeded
 		}
 		d.lastNonSEIReceived = false
 	} else {
@@ -278,7 +289,7 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([][]byte, error) {
 		d.lastNonSEIReceived = true
 	}
 
-	return ret, nil
+	return ret, retTimestamp, nil
 }
 
 func (d *Decoder) resetFrameBuffer() {

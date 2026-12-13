@@ -747,3 +747,23 @@ func TestDecodeErrorEmptyContinuationFU(t *testing.T) {
 	})
 	require.EqualError(t, err, "invalid fragmentation unit (non-starting)")
 }
+
+func TestDecode2TimestampOfPreviousAccessUnit(t *testing.T) {
+	d := &rtph265.Decoder{}
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, _, err = d.Decode2(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, SequenceNumber: 1, Timestamp: 1000},
+		Payload: []byte{0x02, 0x01, 0x01},
+	})
+	require.Equal(t, rtph265.ErrMorePacketsNeeded, err)
+
+	au, ts, err := d.Decode2(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, SequenceNumber: 2, Timestamp: 2000, Marker: true},
+		Payload: []byte{0x02, 0x01, 0x02},
+	})
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{{0x02, 0x01, 0x01}}, au)
+	require.Equal(t, uint32(1000), ts)
+}

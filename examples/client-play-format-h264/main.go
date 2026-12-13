@@ -95,13 +95,16 @@ func main() {
 		}
 
 		// extract access units from RTP packets
-		au, err := rtpDec.Decode(pkt)
+		au, ts, err := rtpDec.Decode2(pkt)
 		if err != nil {
 			if err != rtph264.ErrNonStartingPacketAndNoPrevious && err != rtph264.ErrMorePacketsNeeded {
 				log.Printf("ERR: %v", err)
 			}
 			return
 		}
+
+		// the access unit can belong to a previous RTP timestamp
+		pts += int64(int32(ts - pkt.Timestamp))
 
 		// wait for a random access unit
 		if !firstRandomAccess && !h264.IsRandomAccess(au) {
