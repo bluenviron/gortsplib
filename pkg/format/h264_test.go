@@ -59,7 +59,7 @@ func TestH264DecEncoder(t *testing.T) {
 	dec, err := format.CreateDecoder()
 	require.NoError(t, err)
 
-	byts, err := dec.Decode(pkts[0])
+	byts, _, err := dec.Decode2(pkts[0])
 	require.NoError(t, err)
 	require.Equal(t, [][]byte{{0x01, 0x02, 0x03, 0x04}}, byts)
 }

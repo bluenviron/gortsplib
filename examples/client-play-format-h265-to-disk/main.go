@@ -85,13 +85,16 @@ func main() {
 		}
 
 		// extract access unit from RTP packets
-		au, err2 := rtpDec.Decode(pkt)
+		au, ts, err2 := rtpDec.Decode2(pkt)
 		if err2 != nil {
 			if !errors.Is(err2, rtph265.ErrNonStartingPacketAndNoPrevious) && !errors.Is(err2, rtph265.ErrMorePacketsNeeded) {
 				log.Printf("ERR: %v", err2)
 			}
 			return
 		}
+
+		// the access unit can belong to a previous RTP timestamp
+		pts += int64(int32(ts - pkt.Timestamp))
 
 		// encode the access unit into MPEG-TS
 		err2 = mpegtsMuxer.writeH265(au, pts)
