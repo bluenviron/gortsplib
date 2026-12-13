@@ -32,8 +32,8 @@ type Decoder struct {
 	currentTimestamp uint32
 	// whether we're currently assembling a KLV unit
 	assembling bool
-	// sequence number of the last processed packet
-	lastSeqNum uint16
+	// sequence number expected in the next packet
+	nextSeqNum uint16
 	// whether we've received the first packet
 	firstPacketReceived bool
 }
@@ -50,7 +50,6 @@ func (d *Decoder) reset() {
 	d.expectedSize = 0
 	d.currentTimestamp = 0
 	d.assembling = false
-	d.firstPacketReceived = false
 }
 
 // parseKLVLength parses the KLV length field according to SMPTE ST 336.
@@ -92,43 +91,46 @@ func isKLVStart(payload []byte) bool {
 	return payload[0] == 0x06 && payload[1] == 0x0e && payload[2] == 0x2b && payload[3] == 0x34
 }
 
+// isContinuation checks whether the packet continues the unit being assembled.
+// A continuation fragment can legitimately begin with the KLV Universal Label
+// prefix (for instance a nested key), therefore continuity must be checked
+// before looking at the payload.
+func (d *Decoder) isContinuation(pkt *rtp.Packet) bool {
+	return d.assembling &&
+		pkt.SequenceNumber == d.nextSeqNum &&
+		pkt.Timestamp == d.currentTimestamp
+}
+
 // Decode decodes a KLV unit from RTP packets.
 // It returns the complete KLV unit when all packets have been received,
 // or ErrMorePacketsNeeded if more packets are needed.
 // On success, the KLV unit contains at least one byte.
 func (d *Decoder) Decode(pkt *rtp.Packet) ([]byte, error) {
-	payload := pkt.Payload
-	marker := pkt.Marker
-	timestamp := pkt.Timestamp
-	seqNum := pkt.SequenceNumber
-
-	// Check for sequence number gaps (packet loss)
-	if d.firstPacketReceived {
-		expectedSeq := d.lastSeqNum + 1
-		if seqNum != expectedSeq {
-			// Packet loss detected, reset state
+	switch {
+	case d.isContinuation(pkt):
+		newSize := len(d.buffer) + len(pkt.Payload)
+		if newSize > maxUnitSize {
 			d.reset()
-			return nil, fmt.Errorf("packet loss detected: expected seq %d, got %d", expectedSeq, seqNum)
-		}
-	}
-	d.lastSeqNum = seqNum
-	d.firstPacketReceived = true
-
-	// If we're not currently assembling and this packet doesn't start a new KLV unit
-	if !d.assembling {
-		// Check if this looks like the start of a KLV unit
-		if !isKLVStart(payload) {
-			return nil, ErrNonStartingPacketAndNoPrevious
+			return nil, fmt.Errorf("KLV unit size (%d) is too big, maximum is %d", newSize, maxUnitSize)
 		}
 
-		// This is the start of a new KLV unit
-		d.currentTimestamp = timestamp
+		d.buffer = append(d.buffer, pkt.Payload...)
+
+	case isKLVStart(pkt.Payload):
+		if d.assembling && pkt.Timestamp == d.currentTimestamp {
+			d.reset()
+			return nil, fmt.Errorf("discarding KLV unit since a RTP packet is missing")
+		}
+
+		d.reset()
+		d.firstPacketReceived = true
+		d.currentTimestamp = pkt.Timestamp
 		d.assembling = true
-		d.buffer = append(d.buffer[:0], payload...)
+		d.buffer = append(d.buffer[:0], pkt.Payload...)
 
 		// Try to determine the expected size if we have enough data
-		if len(payload) >= 17 { // 16 bytes for Universal Label Key + at least 1 byte for length
-			valueLength, lengthSize, err := parseKLVLength(payload[16:])
+		if len(pkt.Payload) >= 17 { // 16 bytes for Universal Label Key + at least 1 byte for length
+			valueLength, lengthSize, err := parseKLVLength(pkt.Payload[16:])
 			if err == nil {
 				if valueLength > maxUnitSize-16-lengthSize {
 					d.reset()
@@ -137,27 +139,28 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([]byte, error) {
 				d.expectedSize = 16 + int(lengthSize) + int(valueLength)
 			}
 		}
-	} else {
-		// We're assembling a KLV unit
-		if timestamp != d.currentTimestamp {
-			// Timestamp changed, this is a new KLV unit
-			// The previous unit was incomplete
-			d.reset()
-			return nil, fmt.Errorf("incomplete KLV unit: timestamp changed from %d to %d", d.currentTimestamp, timestamp)
+
+	default:
+		if !d.assembling {
+			if !d.firstPacketReceived {
+				return nil, ErrNonStartingPacketAndNoPrevious
+			}
+
+			return nil, fmt.Errorf("received a non-starting packet without previous packets")
 		}
 
-		newSize := len(d.buffer) + len(payload)
-		if newSize > maxUnitSize {
-			d.reset()
-			return nil, fmt.Errorf("KLV unit size (%d) is too big, maximum is %d", newSize, maxUnitSize)
+		err := fmt.Errorf("RTP timestamp differs from previous packet")
+		if pkt.SequenceNumber != d.nextSeqNum {
+			err = fmt.Errorf("discarding KLV unit since a RTP packet is missing")
 		}
 
-		// Append this packet's payload to the buffer
-		d.buffer = append(d.buffer, payload...)
+		d.reset()
+		return nil, err
 	}
 
-	// Check if we have a complete KLV unit
-	if marker {
+	d.nextSeqNum = pkt.SequenceNumber + 1
+
+	if pkt.Marker {
 		result := d.buffer
 		d.reset()
 		return result, nil
@@ -170,6 +173,5 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([]byte, error) {
 		return result, nil
 	}
 
-	// Need more packets
 	return nil, ErrMorePacketsNeeded
 }
