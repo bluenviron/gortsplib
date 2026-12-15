@@ -6,7 +6,7 @@ require (
 	github.com/bluenviron/mediacommon/v2 v2.10.2-0.20261208093140-484d75db9bcc
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
-	github.com/pion/rtcp v1.2.20
+	github.com/pion/rtcp v1.2.21
 	github.com/pion/rtp v1.10.6
 	github.com/pion/sdp/v3 v3.0.20
 	github.com/pion/srtp/v3 v3.1.3
