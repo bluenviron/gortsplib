@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/binary"
 	"image/jpeg"
 	"log"
 	"time"
@@ -34,7 +35,7 @@ func randUint32() (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]), nil
+	return binary.BigEndian.Uint32(b[:]), nil
 }
 
 func main() {

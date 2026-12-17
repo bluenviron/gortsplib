@@ -3,6 +3,7 @@ package rtpmpeg1video
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 
 	"github.com/pion/rtp"
@@ -20,7 +21,7 @@ func randUint32() (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]), nil
+	return binary.BigEndian.Uint32(b[:]), nil
 }
 
 func lenAggregated(slices [][]byte, slice []byte) int {
@@ -128,7 +129,7 @@ func (e *Encoder) Encode(frame []byte) ([]*rtp.Packet, error) {
 				return nil, fmt.Errorf("invalid slice")
 			}
 
-			temporalReference = uint16(slice[4])<<2 | uint16(slice[5])>>6
+			temporalReference = binary.BigEndian.Uint16(slice[4:]) >> 6
 			frameType = (slice[5] >> 3) & 0b111
 
 		case 0xB8:
@@ -190,8 +191,7 @@ func (e *Encoder) writeFragmented(
 		}
 
 		payload := make([]byte, 4+le)
-		payload[0] = byte(temporalReference >> 8)
-		payload[1] = byte(temporalReference)
+		binary.BigEndian.PutUint16(payload, temporalReference)
 		payload[2] = beginOfSequence<<5 | start<<4 | end<<3 | frameType
 		copy(payload[4:], slice)
 		slice = slice[le:]
@@ -222,8 +222,7 @@ func (e *Encoder) writeAggregated(
 ) ([]*rtp.Packet, error) {
 	payload := make([]byte, lenAggregated(slices, nil))
 
-	payload[0] = byte(temporalReference >> 8)
-	payload[1] = byte(temporalReference)
+	binary.BigEndian.PutUint16(payload, temporalReference)
 	payload[2] = beginOfSequence<<5 | 1<<4 | 1<<3 | frameType
 
 	n := 4

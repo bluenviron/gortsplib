@@ -2,6 +2,7 @@ package rtph265
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 
 	"github.com/pion/rtp"
@@ -18,7 +19,7 @@ func randUint32() (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]), nil
+	return binary.BigEndian.Uint32(b[:]), nil
 }
 
 func packetCount(avail, le int) int {
@@ -227,7 +228,7 @@ func (e *Encoder) writeAggregationUnit(nalus [][]byte, marker bool) ([]*rtp.Pack
 		}
 
 		// select lowest layerID & temporalID
-		nalLayerID := ((nalu[0] & 0x01) << 5) | ((nalu[1] >> 3) & 0x1F)
+		nalLayerID := uint8((binary.BigEndian.Uint16(nalu) >> 3) & 0x3F)
 		nalTemporalID := nalu[1] & 0x07
 		if nalLayerID < layerID {
 			layerID = nalLayerID
@@ -238,8 +239,7 @@ func (e *Encoder) writeAggregationUnit(nalus [][]byte, marker bool) ([]*rtp.Pack
 
 		// size
 		naluLen := len(nalu)
-		payload[pos] = uint8(naluLen >> 8)
-		payload[pos+1] = uint8(naluLen)
+		binary.BigEndian.PutUint16(payload[pos:], uint16(naluLen))
 		pos += 2
 
 		// nalu

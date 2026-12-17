@@ -1,6 +1,7 @@
 package rtpmjpeg
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -318,7 +319,9 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([]byte, error) {
 
 	if d.firstRestartHeader != nil {
 		interval := d.firstRestartHeader.Interval
-		buf = append(buf, 0xFF, jpeg.MarkerDefineRestartInterval, 0, 4, byte(interval>>8), byte(interval))
+		buf = append(buf, 0xFF, jpeg.MarkerDefineRestartInterval)
+		buf = binary.BigEndian.AppendUint16(buf, 4)
+		buf = binary.BigEndian.AppendUint16(buf, interval)
 	}
 
 	buf = jpeg.StartOfScan{}.Marshal(buf)

@@ -7,6 +7,7 @@ package main
 import "C"
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 	"unsafe"
@@ -26,13 +27,9 @@ func bigEndianS16ToFloat3(samples []byte) ([]byte, error) {
 	outSamples := make([]byte, outSize)
 
 	for i := 0; i < sampleCount; i++ {
-		s := (int16(samples[(i*2)]) << 8) | int16(samples[(i*2)+1])
+		s := int16(binary.BigEndian.Uint16(samples[i*2:]))
 		f := float32(s) / 32767
-		b := math.Float32bits(f)
-		outSamples[(i * 4)] = byte(b)
-		outSamples[(i*4)+1] = byte(b >> 8)
-		outSamples[(i*4)+2] = byte(b >> 16)
-		outSamples[(i*4)+3] = byte(b >> 24)
+		binary.LittleEndian.PutUint32(outSamples[i*4:], math.Float32bits(f))
 	}
 
 	return outSamples, nil

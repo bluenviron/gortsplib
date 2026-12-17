@@ -1,6 +1,9 @@
 package mikey
 
-import "fmt"
+import (
+	"encoding/binary"
+	"fmt"
+)
 
 // PayloadSPProtType is a security protocol.
 type PayloadSPProtType uint8
@@ -58,7 +61,7 @@ func (p *PayloadSP) unmarshal(buf []byte) (int, error) {
 		return 0, fmt.Errorf("unsupported prot type: %v", p.ProtType)
 	}
 
-	policyParamLength := uint16(buf[n])<<8 | uint16(buf[n+1])
+	policyParamLength := binary.BigEndian.Uint16(buf[n:])
 	n += 2
 	end := n + int(policyParamLength)
 
@@ -114,8 +117,7 @@ func (p PayloadSP) marshalTo(buf []byte) (int, error) {
 	for _, pp := range p.PolicyParams {
 		policyParamLength += 2 + len(pp.Value)
 	}
-	buf[3] = byte(policyParamLength >> 8)
-	buf[4] = byte(policyParamLength)
+	binary.BigEndian.PutUint16(buf[3:], uint16(policyParamLength))
 	n := 5
 
 	for _, pp := range p.PolicyParams {

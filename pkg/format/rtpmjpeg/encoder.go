@@ -2,6 +2,7 @@ package rtpmjpeg
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/jpeg"
@@ -22,7 +23,7 @@ func randUint32() (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]), nil
+	return binary.BigEndian.Uint32(b[:]), nil
 }
 
 func packetCount(payloadMaxSize, headerSize, quantizationHeaderSize, dataSize int) int {
@@ -103,11 +104,11 @@ outer:
 		case 0xE0, 0xE1, 0xE2, // JFIF
 			jpeg.MarkerDefineHuffmanTable,
 			jpeg.MarkerComment:
-			mlen := int(image[0])<<8 | int(image[1])
+			mlen := int(binary.BigEndian.Uint16(image))
 			image = image[mlen:]
 
 		case jpeg.MarkerDefineQuantizationTable:
-			mlen := int(image[0])<<8 | int(image[1])
+			mlen := int(binary.BigEndian.Uint16(image))
 
 			var dqt jpeg.DefineQuantizationTable
 			err := dqt.Unmarshal(image[2:mlen])
@@ -121,7 +122,7 @@ outer:
 			}
 
 		case jpeg.MarkerDefineRestartInterval:
-			mlen := int(image[0])<<8 | int(image[1])
+			mlen := int(binary.BigEndian.Uint16(image))
 
 			dri = &jpeg.DefineRestartInterval{}
 			err := dri.Unmarshal(image[2:mlen])
@@ -131,7 +132,7 @@ outer:
 			image = image[mlen:]
 
 		case jpeg.MarkerStartOfFrame1:
-			mlen := int(image[0])<<8 | int(image[1])
+			mlen := int(binary.BigEndian.Uint16(image))
 
 			sof = &jpeg.StartOfFrame1{}
 			sofData := image[2:mlen]
@@ -143,7 +144,7 @@ outer:
 			image = image[mlen:]
 
 		case jpeg.MarkerStartOfScan:
-			mlen := int(image[0])<<8 | int(image[1])
+			mlen := int(binary.BigEndian.Uint16(image))
 
 			var sos jpeg.StartOfScan
 			err := sos.Unmarshal(image[2:mlen])

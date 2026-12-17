@@ -2,6 +2,7 @@ package rtpmpeg4audio
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/bits"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
@@ -19,7 +20,7 @@ func randUint32() (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]), nil
+	return binary.BigEndian.Uint32(b[:]), nil
 }
 
 func packetCount(avail, le int) int {
@@ -154,8 +155,7 @@ func (e *Encoder) writeFragmented(au []byte, timestamp uint32) ([]*rtp.Packet, e
 		payload := make([]byte, 2+auHeadersLenBytes+le)
 
 		// AU-headers-length
-		payload[0] = byte(auHeadersLen >> 8)
-		payload[1] = byte(auHeadersLen)
+		binary.BigEndian.PutUint16(payload, uint16(auHeadersLen))
 
 		// AU-headers
 		pos := 0
@@ -242,8 +242,7 @@ func (e *Encoder) writeAggregated(aus [][]byte, timestamp uint32) ([]*rtp.Packet
 	}
 
 	// AU-headers-length
-	payload[0] = byte(written >> 8)
-	payload[1] = byte(written)
+	binary.BigEndian.PutUint16(payload, uint16(written))
 
 	// AUs
 	for _, au := range aus {

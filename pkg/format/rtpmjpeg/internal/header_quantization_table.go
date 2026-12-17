@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"encoding/binary"
 	"fmt"
 )
 
@@ -23,7 +24,7 @@ func (h *HeaderQuantizationTable) Unmarshal(byts []byte) (int, error) {
 		return 0, fmt.Errorf("precision %d is not supported", h.Precision)
 	}
 
-	length := int(byts[2])<<8 | int(byts[3])
+	length := int(binary.BigEndian.Uint16(byts[2:]))
 	if length != 128 {
 		return 0, fmt.Errorf("table length %d is not supported", length)
 	}
@@ -50,7 +51,7 @@ func (h HeaderQuantizationTable) Marshal(byts []byte) []byte {
 	byts = append(byts, h.Precision)
 
 	l := len(h.Tables) * 64
-	byts = append(byts, []byte{byte(l >> 8), byte(l)}...)
+	byts = binary.BigEndian.AppendUint16(byts, uint16(l))
 
 	for i := 0; i < len(h.Tables); i++ {
 		byts = append(byts, h.Tables[i]...)

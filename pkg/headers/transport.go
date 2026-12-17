@@ -1,6 +1,7 @@
 package headers
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"strconv"
@@ -244,7 +245,7 @@ func (h *Transport) Unmarshal(v base.HeaderValue) error {
 			if tmp, err2 := hex.DecodeString(v); err2 == nil && len(tmp) <= 4 {
 				var ssrc [4]byte
 				copy(ssrc[4-len(tmp):], tmp)
-				h.SSRC = new(uint32(ssrc[0])<<24 | uint32(ssrc[1])<<16 | uint32(ssrc[2])<<8 | uint32(ssrc[3]))
+				h.SSRC = new(binary.BigEndian.Uint32(ssrc[:]))
 			}
 
 		case "mode":
@@ -334,10 +335,7 @@ func (h Transport) Marshal() base.HeaderValue {
 
 	if h.SSRC != nil {
 		tmp := make([]byte, 4)
-		tmp[0] = byte(*h.SSRC >> 24)
-		tmp[1] = byte(*h.SSRC >> 16)
-		tmp[2] = byte(*h.SSRC >> 8)
-		tmp[3] = byte(*h.SSRC)
+		binary.BigEndian.PutUint32(tmp, *h.SSRC)
 		rets = append(rets, "ssrc="+strings.ToUpper(hex.EncodeToString(tmp)))
 	}
 
