@@ -205,6 +205,8 @@ func (rr *Receiver) ProcessPacket2(
 	rr.mutex.Lock()
 	defer rr.mutex.Unlock()
 
+	rr.processNTP64Extension(pkt)
+
 	// first packet
 	if !rr.firstRTPPacketReceived {
 		rr.firstRTPPacketReceived = true
@@ -218,8 +220,6 @@ func (rr *Receiver) ProcessPacket2(
 			rr.lastRTP = pkt.Timestamp
 			rr.lastSystem = system
 		}
-
-		rr.processNTP64Extension(pkt)
 
 		return []*rtp.Packet{pkt}, 0
 	}
@@ -264,8 +264,6 @@ func (rr *Receiver) ProcessPacket2(
 			rr.lastRTP = pkt.Timestamp
 			rr.lastSystem = system
 		}
-
-		rr.processNTP64Extension(pkt)
 	}
 
 	return pkts, lost

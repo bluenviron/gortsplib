@@ -68,7 +68,7 @@ func unmarshalHeaderExtensions(attributes []sdp.Attribute) []HeaderExtension {
 		}
 
 		var em sdp.ExtMap
-		err := em.Unmarshal("extmap:" + attr.Value)
+		err := em.Unmarshal(attr.String())
 		if err != nil {
 			continue
 		}
