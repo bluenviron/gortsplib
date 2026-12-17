@@ -2,6 +2,7 @@ package rtph264
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -208,7 +209,7 @@ func (d *Decoder) decodeNALUs(pkt *rtp.Packet) ([][]byte, error) {
 				return nil, fmt.Errorf("invalid STAP-A packet (invalid size)")
 			}
 
-			size := uint16(payload[0])<<8 | uint16(payload[1])
+			size := binary.BigEndian.Uint16(payload)
 			payload = payload[2:]
 
 			if size == 0 {

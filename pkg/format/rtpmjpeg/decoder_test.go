@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpmjpeg"
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpmjpeg/internal"
 )
 
 func TestDecode(t *testing.T) {
@@ -291,12 +292,15 @@ func FuzzDecoder(f *testing.F) {
 }
 
 func mjpegPacket(seq uint16, offset int, data []byte) *rtp.Packet {
+	head := internal.HeaderJPEG{
+		FragmentOffset: uint32(offset),
+		Quantization:   50,
+		Width:          64,
+		Height:         64,
+	}
 	return &rtp.Packet{
-		Header: rtp.Header{SequenceNumber: seq, Timestamp: 1},
-		Payload: append([]byte{
-			0, byte(offset >> 16), byte(offset >> 8), byte(offset),
-			0, 50, 8, 8,
-		}, data...),
+		Header:  rtp.Header{SequenceNumber: seq, Timestamp: 1},
+		Payload: append(head.Marshal(nil), data...),
 	}
 }
 

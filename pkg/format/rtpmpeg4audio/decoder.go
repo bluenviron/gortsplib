@@ -1,6 +1,7 @@
 package rtpmpeg4audio
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -141,7 +142,7 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([][]byte, error) {
 	}
 
 	// AU-headers-length (16 bits)
-	headersLen := int(uint16(pkt.Payload[0])<<8 | uint16(pkt.Payload[1]))
+	headersLen := int(binary.BigEndian.Uint16(pkt.Payload))
 	if headersLen == 0 {
 		d.resetFragments()
 		return nil, fmt.Errorf("invalid AU-headers-length")

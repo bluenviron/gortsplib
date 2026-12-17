@@ -1,6 +1,9 @@
 package mikey
 
-import "fmt"
+import (
+	"encoding/binary"
+	"fmt"
+)
 
 // PayloadKEMACEncrAlg is a encryption algorithm.
 type PayloadKEMACEncrAlg uint8
@@ -38,7 +41,7 @@ func (p *PayloadKEMAC) unmarshal(buf []byte) (int, error) {
 		return 0, fmt.Errorf("unsupported encr alg: %v", p.EncrAlg)
 	}
 
-	encrDataLen := int(uint16(buf[n])<<8 | uint16(buf[n+1]))
+	encrDataLen := int(binary.BigEndian.Uint16(buf[n:]))
 	n += 2
 
 	if len(buf[n:]) < (encrDataLen + 1) {
@@ -103,8 +106,7 @@ func (p PayloadKEMAC) marshalTo(buf []byte) (int, error) {
 		encrDataLen += sp.marshalSize()
 	}
 
-	buf[2] = byte(encrDataLen >> 8)
-	buf[3] = byte(encrDataLen)
+	binary.BigEndian.PutUint16(buf[2:], uint16(encrDataLen))
 	n := 4
 
 	for i, sp := range p.SubPayloads {

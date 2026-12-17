@@ -2,6 +2,7 @@ package rtph265
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -131,7 +132,7 @@ func (d *Decoder) decodeNALUs(pkt *rtp.Packet) ([][]byte, error) {
 				return nil, fmt.Errorf("invalid aggregation unit (invalid size)")
 			}
 
-			size := uint16(payload[0])<<8 | uint16(payload[1])
+			size := binary.BigEndian.Uint16(payload)
 			payload = payload[2:]
 
 			if size == 0 || int(size) > len(payload) {
@@ -165,9 +166,9 @@ func (d *Decoder) decodeNALUs(pkt *rtp.Packet) ([][]byte, error) {
 			}
 
 			typ := pkt.Payload[2] & 0b111111
-			head := uint16(pkt.Payload[0]&0b10000001)<<8 | uint16(typ)<<9 | uint16(pkt.Payload[1])
+			head := []byte{pkt.Payload[0]&0b10000001 | typ<<1, pkt.Payload[1]}
 			d.fragmentsSize = len(pkt.Payload[1:])
-			d.fragments = append(d.fragments, []byte{byte(head >> 8), byte(head)}, pkt.Payload[3:])
+			d.fragments = append(d.fragments, head, pkt.Payload[3:])
 			d.fragmentNextSeqNum = pkt.SequenceNumber + 1
 			d.firstPacketReceived = true
 

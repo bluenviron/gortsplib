@@ -2,6 +2,7 @@ package rtph264
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
@@ -19,7 +20,7 @@ func randUint32() (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]), nil
+	return binary.BigEndian.Uint32(b[:]), nil
 }
 
 func lenAggregated(nalus [][]byte, addNALU []byte) int {
@@ -228,8 +229,7 @@ func (e *Encoder) writeAggregated(nalus [][]byte, marker bool) ([]*rtp.Packet, e
 	for _, nalu := range nalus {
 		// size
 		naluLen := len(nalu)
-		payload[pos] = uint8(naluLen >> 8)
-		payload[pos+1] = uint8(naluLen)
+		binary.BigEndian.PutUint16(payload[pos:], uint16(naluLen))
 		pos += 2
 
 		// nalu

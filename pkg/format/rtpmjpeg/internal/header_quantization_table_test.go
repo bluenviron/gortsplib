@@ -2,6 +2,7 @@ package internal_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -42,7 +43,9 @@ func TestHeaderQuantizationTableUnmarshal(t *testing.T) {
 func TestHeaderQuantizationTableUnmarshalErrors(t *testing.T) {
 	for _, length := range []int{64, 192, 256} {
 		var h internal.HeaderQuantizationTable
-		_, err := h.Unmarshal([]byte{0, 0, byte(length >> 8), byte(length)})
+		var header [4]byte
+		binary.BigEndian.PutUint16(header[2:], uint16(length))
+		_, err := h.Unmarshal(header[:])
 		require.ErrorContains(t, err, "table length")
 	}
 

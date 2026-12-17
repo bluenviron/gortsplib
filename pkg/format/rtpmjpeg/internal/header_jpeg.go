@@ -5,6 +5,18 @@ import (
 	"fmt"
 )
 
+func bigEndianUint24(buf []byte) uint32 {
+	_ = buf[2]
+	return uint32(buf[0])<<16 | uint32(buf[1])<<8 | uint32(buf[2])
+}
+
+func bigEndianPutUint24(buf []byte, v uint32) {
+	_ = buf[2]
+	buf[0] = byte(v >> 16)
+	buf[1] = byte(v >> 8)
+	buf[2] = byte(v)
+}
+
 // HeaderJPEG is the main RTP/JPEG header.
 type HeaderJPEG struct {
 	TypeSpecific   uint8
@@ -22,7 +34,7 @@ func (h *HeaderJPEG) Unmarshal(byts []byte) (int, error) {
 	}
 
 	h.TypeSpecific = byts[0]
-	h.FragmentOffset = uint32(byts[1])<<16 | uint32(byts[2])<<8 | uint32(byts[3])
+	h.FragmentOffset = bigEndianUint24(byts[1:])
 
 	// RFC2435 defines types 0 and 1, and their restart-marker variants 64 and 65.
 	h.Type = byts[4]
@@ -44,11 +56,8 @@ func (h *HeaderJPEG) Unmarshal(byts []byte) (int, error) {
 
 // Marshal appends the header to byts.
 func (h HeaderJPEG) Marshal(byts []byte) []byte {
-	byts = append(byts, h.TypeSpecific)
-	byts = append(byts, []byte{byte(h.FragmentOffset >> 16), byte(h.FragmentOffset >> 8), byte(h.FragmentOffset)}...)
-	byts = append(byts, h.Type)
-	byts = append(byts, h.Quantization)
-	byts = append(byts, byte(h.Width/8))
-	byts = append(byts, byte(h.Height/8))
+	pos := len(byts)
+	byts = append(byts, h.TypeSpecific, 0, 0, 0, h.Type, h.Quantization, byte(h.Width/8), byte(h.Height/8))
+	bigEndianPutUint24(byts[pos+1:], h.FragmentOffset)
 	return byts
 }

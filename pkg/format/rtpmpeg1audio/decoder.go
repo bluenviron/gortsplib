@@ -1,6 +1,7 @@
 package rtpmpeg1audio
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -54,13 +55,13 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([][]byte, error) {
 		return nil, fmt.Errorf("payload is too short")
 	}
 
-	mbz := uint16(pkt.Payload[0])<<8 | uint16(pkt.Payload[1])
+	mbz := binary.BigEndian.Uint16(pkt.Payload)
 	if mbz != 0 {
 		d.resetFragments()
 		return nil, fmt.Errorf("invalid MBZ: %v", mbz)
 	}
 
-	offset := uint16(pkt.Payload[2])<<8 | uint16(pkt.Payload[3])
+	offset := binary.BigEndian.Uint16(pkt.Payload[2:])
 
 	var frames [][]byte
 

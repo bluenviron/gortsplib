@@ -3,6 +3,7 @@ package format //nolint:revive
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"strconv"
@@ -137,7 +138,7 @@ func (f *H264) PTSEqualsDTS(pkt *rtp.Packet) bool {
 				return false
 			}
 
-			size := uint16(payload[0])<<8 | uint16(payload[1])
+			size := binary.BigEndian.Uint16(payload)
 			payload = payload[2:]
 
 			if size == 0 || int(size) > len(payload) {

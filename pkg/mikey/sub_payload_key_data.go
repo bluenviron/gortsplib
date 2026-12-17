@@ -1,6 +1,9 @@
 package mikey
 
-import "fmt"
+import (
+	"encoding/binary"
+	"fmt"
+)
 
 // SubPayloadKeyDataType is a key type.
 type SubPayloadKeyDataType uint8
@@ -45,7 +48,7 @@ func (p *SubPayloadKeyData) unmarshal(buf []byte) (int, error) {
 		return 0, fmt.Errorf("unsupported KV: %v", p.KV)
 	}
 
-	keyDataLen := int(uint16(buf[n])<<8 | uint16(buf[n+1]))
+	keyDataLen := int(binary.BigEndian.Uint16(buf[n:]))
 	n += 2
 
 	if len(buf[n:]) < keyDataLen {
@@ -86,8 +89,7 @@ func (p SubPayloadKeyData) marshalTo(buf []byte) (int, error) {
 	buf[1] = byte(p.Type)<<4 | byte(p.KV)
 
 	keyDataLen := len(p.KeyData)
-	buf[2] = byte(keyDataLen >> 8)
-	buf[3] = byte(keyDataLen)
+	binary.BigEndian.PutUint16(buf[2:], uint16(keyDataLen))
 	n := 4
 
 	n += copy(buf[n:], p.KeyData)

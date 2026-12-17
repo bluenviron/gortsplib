@@ -27,6 +27,11 @@ var casesJPEG = []struct {
 		},
 	},
 	{
+		"fragment offset",
+		[]byte{0, 0xfe, 0x12, 0x34, 1, 255, 8, 4},
+		internal.HeaderJPEG{FragmentOffset: 0xfe1234, Type: 1, Quantization: 255, Width: 64, Height: 32},
+	},
+	{
 		"restart type 64",
 		[]byte{0, 0, 0, 0, 64, 255, 8, 4},
 		internal.HeaderJPEG{Type: 64, Quantization: 255, Width: 64, Height: 32},
