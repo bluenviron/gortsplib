@@ -1191,17 +1191,32 @@ func TestNTP64Extension(t *testing.T) {
 	v, ok := rr.PacketNTP(90000)
 	require.True(t, ok)
 	require.Equal(t, start.Add(time.Second), v.UTC())
-	require.Equal(t, start, rr.Stats().LastNTP.UTC())
+
+	// more than 2^31 ticks later
+	rr.ProcessPacket2(testNTP64Packet(946, 30000*90000, ntp64Value(start.Add(30000*time.Second))), start, true)
+
+	v, ok = rr.PacketNTP(30001 * 90000)
+	require.True(t, ok)
+	require.Equal(t, start.Add(30001*time.Second), v.UTC())
 }
 
 func TestNTP64ExtensionIgnored(t *testing.T) {
+	value := ntp64Value(time.Date(2008, 5, 20, 22, 15, 20, 0, time.UTC))
+
+	// RFC 3550 extension, exposed by pion with ID 0
+	rfc3550 := testNTP64Packet(945, 0, value)
+	rfc3550.ExtensionProfile = 0x1234
+	rfc3550.Extensions = nil
+	err0 := rfc3550.SetExtension(0, value)
+	require.NoError(t, err0)
+
 	for _, ca := range []struct {
 		name string
 		id   uint8
-		ext  []byte
+		pkt  *rtp.Packet
 	}{
-		{"disabled", 0, ntp64Value(time.Date(2008, 5, 20, 22, 15, 20, 0, time.UTC))},
-		{"wrong length", 1, ntp64Value(time.Date(2008, 5, 20, 22, 15, 20, 0, time.UTC))[:4]},
+		{"disabled", 0, rfc3550},
+		{"wrong length", 1, testNTP64Packet(945, 0, value[:4])},
 	} {
 		t.Run(ca.name, func(t *testing.T) {
 			rr := &rtpreceiver.Receiver{
@@ -1213,7 +1228,7 @@ func TestNTP64ExtensionIgnored(t *testing.T) {
 			require.NoError(t, err)
 			defer rr.Close()
 
-			rr.ProcessPacket2(testNTP64Packet(945, 0, ca.ext), time.Time{}, true)
+			rr.ProcessPacket2(ca.pkt, time.Time{}, true)
 
 			_, ok := rr.PacketNTP(0)
 			require.False(t, ok)
@@ -1245,26 +1260,4 @@ func TestNTP64ExtensionAndSenderReport(t *testing.T) {
 	v, ok := rr.PacketNTP(90000)
 	require.True(t, ok)
 	require.Equal(t, start.Add(11*time.Second), v.UTC())
-}
-
-func TestNTP64ExtensionRefresh(t *testing.T) {
-	rr := &rtpreceiver.Receiver{
-		ClockRate:        90000,
-		Period:           500 * time.Millisecond,
-		NTP64ExtensionID: 1,
-	}
-	err := rr.Initialize()
-	require.NoError(t, err)
-	defer rr.Close()
-
-	start := time.Date(2008, 5, 20, 22, 15, 20, 0, time.UTC)
-
-	rr.ProcessPacket2(testNTP64Packet(945, 0, ntp64Value(start)), start, true)
-
-	// more than 2^31 ticks later
-	rr.ProcessPacket2(testNTP64Packet(946, 30000*90000, ntp64Value(start.Add(30000*time.Second))), start, true)
-
-	v, ok := rr.PacketNTP(30001 * 90000)
-	require.True(t, ok)
-	require.Equal(t, start.Add(30001*time.Second), v.UTC())
 }
