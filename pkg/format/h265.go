@@ -18,9 +18,12 @@ import (
 // Specification: RFC7798
 type H265 struct {
 	PayloadTyp uint8
-	VPS        []byte
-	SPS        []byte
-	PPS        []byte
+
+	// these are either non-empty or nil.
+	VPS []byte
+	SPS []byte
+	PPS []byte
+
 	MaxDONDiff int
 
 	mutex sync.RWMutex
@@ -41,6 +44,10 @@ func (f *H265) unmarshal(ctx *unmarshalContext) error {
 			// some cameras ship parameters with Annex-B prefix
 			f.VPS = bytes.TrimPrefix(f.VPS, []byte{0, 0, 0, 1})
 
+			if len(f.VPS) == 0 {
+				return fmt.Errorf("invalid sprop-vps (%v)", ctx.fmtp)
+			}
+
 		case "sprop-sps":
 			var err error
 			f.SPS, err = base64.StdEncoding.DecodeString(val)
@@ -50,6 +57,10 @@ func (f *H265) unmarshal(ctx *unmarshalContext) error {
 
 			// some cameras ship parameters with Annex-B prefix
 			f.SPS = bytes.TrimPrefix(f.SPS, []byte{0, 0, 0, 1})
+
+			if len(f.SPS) == 0 {
+				return fmt.Errorf("invalid sprop-sps (%v)", ctx.fmtp)
+			}
 
 		case "sprop-pps":
 			var err error

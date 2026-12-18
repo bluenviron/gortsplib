@@ -1,6 +1,7 @@
 package format_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
@@ -1311,6 +1312,38 @@ func TestUnmarshal(t *testing.T) {
 	}
 }
 
+func TestUnmarshalZeroLengthParameterSets(t *testing.T) {
+	for _, ca := range []struct {
+		name  string
+		codec string
+		fmtp  string
+	}{
+		{"h264 sps", "H264", "sprop-parameter-sets=%s,aPqPLA=="},
+		{"h264 pps", "H264", "sprop-parameter-sets=Z2QADKw7ULBLQgAAAwACAAADAD0I,%s"},
+		{"h265 vps", "H265", "sprop-vps=%s"},
+		{"h265 sps", "H265", "sprop-sps=%s"},
+		{"h265 pps", "H265", "sprop-pps=%s"},
+	} {
+		for _, param := range []struct {
+			name  string
+			value string
+		}{
+			{"empty", ""},
+			{"annex-b prefix only", "AAAAAQ=="},
+		} {
+			t.Run(ca.name+"/"+param.name, func(t *testing.T) {
+				desc, err := sdpunmarshaler.Unmarshal([]byte("v=0\ns=\nm=video 0 RTP/AVP 96\n" +
+					"a=rtpmap:96 " + ca.codec + "/90000\n" +
+					"a=fmtp:96 " + fmt.Sprintf(ca.fmtp, param.value) + "\n"))
+				require.NoError(t, err)
+
+				_, err = format.Unmarshal(desc.MediaDescriptions[0], "96")
+				require.Error(t, err)
+			})
+		}
+	}
+}
+
 func TestMarshal(t *testing.T) {
 	for _, ca := range casesFormat {
 		t.Run(ca.name, func(t *testing.T) {
@@ -1350,6 +1383,28 @@ func FuzzUnmarshal(f *testing.F) {
 		f.FMTP()
 
 		switch f := f.(type) {
+		case *format.H265:
+			if f.VPS != nil {
+				require.NotEmpty(t, f.VPS)
+			}
+
+			if f.SPS != nil {
+				require.NotEmpty(t, f.SPS)
+			}
+
+			if f.PPS != nil {
+				require.NotEmpty(t, f.PPS)
+			}
+
+		case *format.H264:
+			if f.SPS != nil {
+				require.NotEmpty(t, f.SPS)
+			}
+
+			if f.PPS != nil {
+				require.NotEmpty(t, f.PPS)
+			}
+
 		case *format.AC3:
 			require.NotZero(t, f.ChannelCount)
 
