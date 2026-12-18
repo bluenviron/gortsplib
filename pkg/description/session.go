@@ -128,20 +128,28 @@ func (d *Session) Unmarshal2(ssd *sdp.SessionDescription) error {
 		return fmt.Errorf("no media streams are present in SDP")
 	}
 
-	d.Medias = make([]*Media, len(ssd.MediaDescriptions))
+	d.Medias = make([]*Media, 0, len(ssd.MediaDescriptions))
+	var firstMediaErr error
 
 	for i, md := range ssd.MediaDescriptions {
 		var m Media
 		err := m.Unmarshal(md)
 		if err != nil {
-			return fmt.Errorf("media %d is invalid: %w", i+1, err)
+			if firstMediaErr == nil {
+				firstMediaErr = fmt.Errorf("media %d is invalid: %w", i+1, err)
+			}
+			continue
 		}
 
-		if m.ID != "" && hasMediaWithID(d.Medias[:i], m.ID) {
+		if m.ID != "" && hasMediaWithID(d.Medias, m.ID) {
 			return fmt.Errorf("duplicate media IDs")
 		}
 
-		d.Medias[i] = &m
+		d.Medias = append(d.Medias, &m)
+	}
+
+	if len(d.Medias) == 0 {
+		return firstMediaErr
 	}
 
 	if atLeastOneHasMID(d.Medias) && atLeastOneDoesNotHaveMID(d.Medias) {
