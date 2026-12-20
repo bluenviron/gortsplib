@@ -10,27 +10,37 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  test_go_current:
     runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        go: ["1.26", "1.27"]
 
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v7
         with:
-          go-version: ${{ matrix.go }}
+          go-version: "1.27"
 
       - run: sudo apt update && sudo apt install -y libavcodec-dev libswscale-dev
 
       - run: make test
 
-      - if: matrix.go == '1.27'
-        uses: codecov/codecov-action@v7
+      - uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+
+  test_go_previous:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26"
+
+      - run: sudo apt update && sudo apt install -y libavcodec-dev libswscale-dev
+
+      - run: make test
 
   test_e2e:
     runs-on: ubuntu-24.04
