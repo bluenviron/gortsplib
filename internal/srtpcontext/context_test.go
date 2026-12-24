@@ -220,6 +220,35 @@ func TestFromMIKEYSalt(t *testing.T) {
 	}
 }
 
+func TestFromMIKEYSaltErrors(t *testing.T) {
+	for _, ca := range []struct {
+		name     string
+		keyData  []byte
+		saltData []byte
+		err      string
+	}{
+		{"invalid key size", testKey[:14], testKey[14:], "unexpected key size: 14"},
+		{"invalid salt size", testKey[:16], testKey[16:28], "unexpected salt size: 12"},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			msg, err := newContext(t, nil).ToMIKEY()
+			require.NoError(t, err)
+
+			for _, pl := range msg.Payloads {
+				if kemac, ok := pl.(*mikey.PayloadKEMAC); ok {
+					kemac.SubPayloads[0].Type = mikey.SubPayloadKeyDataTypeTEKSalt
+					kemac.SubPayloads[0].KeyData = ca.keyData
+					kemac.SubPayloads[0].SaltData = ca.saltData
+				}
+			}
+
+			c := &srtpcontext.Context{}
+			err = c.FromMIKEY(msg)
+			require.EqualError(t, err, ca.err)
+		})
+	}
+}
+
 func TestToMIKEYCurrentROC(t *testing.T) {
 	c := &srtpcontext.Context{Key: testKey, SSRCs: []uint32{1}}
 	require.NoError(t, c.Initialize())
