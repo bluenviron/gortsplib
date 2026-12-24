@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   lint_go:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
 
     env:
       CGO_ENABLED: "0"
@@ -28,7 +28,7 @@ jobs:
           version: v2.16.0
 
   lint_go_mod:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
 
     steps:
       - uses: actions/checkout@v7
@@ -41,7 +41,7 @@ jobs:
           go mod tidy -diff
 
   lint_other:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
 
     steps:
       - uses: actions/checkout@v7
