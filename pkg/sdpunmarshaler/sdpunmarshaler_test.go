@@ -1,7 +1,9 @@
 package sdpunmarshaler_test
 
 import (
+	"bytes"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/pion/sdp/v3"
@@ -3600,6 +3602,53 @@ func TestUnmarshal(t *testing.T) {
 			desc, err := sdpunmarshaler.Unmarshal(c.dec)
 			require.NoError(t, err)
 			require.Equal(t, c.desc, *desc)
+		})
+	}
+}
+
+// TestUnmarshalInputSizeCap locks in that Unmarshal refuses an input larger
+// than MaxInputSize. gortsplib's RTSP layer already caps request bodies at
+// 128 KiB (pkg/base/body.go), so this check only matters to callers that
+// pass untrusted SDP bytes to the package directly, but it ensures the
+// bound is enforced regardless of upstream.
+func TestUnmarshalInputSizeCap(t *testing.T) {
+	oldMax := sdpunmarshaler.MaxInputSize
+	sdpunmarshaler.MaxInputSize = 1024
+	defer func() { sdpunmarshaler.MaxInputSize = oldMax }()
+
+	big := append([]byte("v=0\r\n"), bytes.Repeat([]byte("a=x\r\n"), 1024)...)
+	_, err := sdpunmarshaler.Unmarshal(big)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "SDP input exceeds")
+}
+
+// TestUnmarshalLineCountCap locks in that Unmarshal refuses an input whose
+// line count exceeds MaxLineCount, defending against short-line
+// amplification inside an otherwise size-bounded body.
+func TestUnmarshalLineCountCap(t *testing.T) {
+	oldLines := sdpunmarshaler.MaxLineCount
+	sdpunmarshaler.MaxLineCount = 100
+	defer func() { sdpunmarshaler.MaxLineCount = oldLines }()
+
+	manyLines := "v=0\r\n" + strings.Repeat("a=x\r\n", 101)
+	_, err := sdpunmarshaler.Unmarshal([]byte(manyLines))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "SDP line count exceeds")
+}
+
+// TestUnmarshalExistingFixturesWithinDefaults sanity-checks that every
+// in-tree test fixture parses under the default caps.
+func TestUnmarshalExistingFixturesWithinDefaults(t *testing.T) {
+	for _, c := range cases {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			_, err := sdpunmarshaler.Unmarshal(c.dec)
+			// Many fixtures intentionally cover malformed input; the point
+			// here is only that the defaults don't trigger the caps.
+			if err != nil {
+				require.NotContains(t, err.Error(), "SDP input exceeds")
+				require.NotContains(t, err.Error(), "SDP line count exceeds")
+			}
 		})
 	}
 }

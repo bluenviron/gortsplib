@@ -20,6 +20,21 @@ var (
 	errSDPInvalidPortValue    = errors.New("sdp: invalid port value")
 )
 
+// MaxInputSize is the maximum SDP input size, in bytes, accepted by Unmarshal.
+// This protects consumers that call Unmarshal with untrusted input without an
+// outer size limit. The gortsplib RTSP layer already caps request bodies at
+// 128 KiB (pkg/base/body.go), so this default is deliberately much larger and
+// does not affect any path reached through this package's own Client or
+// Server. Callers that handle tightly controlled SDP can lower it.
+var MaxInputSize = 1 << 20 // 1 MiB
+
+// MaxLineCount caps the number of lines Unmarshal will iterate over. Even
+// within MaxInputSize an attacker can supply many short lines
+// (e.g. "a=1\n" repeated); each line triggers an append into the session's
+// or current media's attribute slice. Bounding the line count keeps parsing
+// strictly linear in a small constant regardless of input shape.
+var MaxLineCount = 100000
+
 func indexOf(element string, data []string) int {
 	for k, v := range data {
 		if element == v {
@@ -698,13 +713,24 @@ func unmarshalMedia(s *sdp.SessionDescription, key byte, val string) error {
 // Unmarshal is a replacement for pion/sdp.Unmarshal, rewritten from scratch
 // to provide compatibility with most RTSP implementations.
 func Unmarshal(byts []byte) (*sdp.SessionDescription, error) {
+	if len(byts) > MaxInputSize {
+		return nil, fmt.Errorf("SDP input exceeds %d bytes (got %d)",
+			MaxInputSize, len(byts))
+	}
+
 	s := &sdp.SessionDescription{}
 	str := string(byts)
 	state := stateInitial
 
+	lineCount := 0
 	for line := range strings.SplitSeq(strings.ReplaceAll(str, "\r", ""), "\n") {
 		if line == "" {
 			continue
+		}
+
+		lineCount++
+		if lineCount > MaxLineCount {
+			return nil, fmt.Errorf("SDP line count exceeds %d", MaxLineCount)
 		}
 
 		if len(line) < 2 || line[1] != '=' {
