@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -19,8 +20,11 @@ import (
 )
 
 const (
-	// KeyLength is the length of the master key and master salt: 16 + 14.
-	KeyLength = 30
+	masterKeyLength  = 16
+	masterSaltLength = 14
+
+	// KeyLength is the length of the master key and master salt.
+	KeyLength = masterKeyLength + masterSaltLength
 
 	// MKILength is the length of the master key indicator. Axis requires a 4-byte MKI.
 	MKILength = 4
@@ -177,8 +181,26 @@ func (c *Context) FromMIKEY(mikeyMsg *mikey.Message) error {
 		return fmt.Errorf("multiple keys are present")
 	}
 
-	if len(kemacPayload.SubPayloads[0].KeyData) != KeyLength {
-		return fmt.Errorf("unexpected key size: %d", len(kemacPayload.SubPayloads[0].KeyData))
+	keyData := kemacPayload.SubPayloads[0]
+	var key []byte
+
+	// the master salt is either in a dedicated field or appended to the master key.
+	if keyData.Type == mikey.SubPayloadKeyDataTypeTEKSalt {
+		if len(keyData.KeyData) != masterKeyLength {
+			return fmt.Errorf("unexpected key size: %d", len(keyData.KeyData))
+		}
+
+		if len(keyData.SaltData) != masterSaltLength {
+			return fmt.Errorf("unexpected salt size: %d", len(keyData.SaltData))
+		}
+
+		key = slices.Concat(keyData.KeyData, keyData.SaltData)
+	} else {
+		if len(keyData.KeyData) != KeyLength {
+			return fmt.Errorf("unexpected key size: %d", len(keyData.KeyData))
+		}
+
+		key = keyData.KeyData
 	}
 
 	ssrcs := make([]uint32, len(mikeyMsg.Header.CSIDMapInfo))
@@ -189,8 +211,8 @@ func (c *Context) FromMIKEY(mikeyMsg *mikey.Message) error {
 		startROCs[i] = entry.ROC
 	}
 
-	c.Key = kemacPayload.SubPayloads[0].KeyData
-	c.MKI = kemacPayload.SubPayloads[0].SPI
+	c.Key = key
+	c.MKI = keyData.SPI
 	c.SSRCs = ssrcs
 	c.StartROCs = startROCs
 
