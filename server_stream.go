@@ -42,7 +42,8 @@ func serverStreamExtractExistingSSRCs(medias map[*description.Media]*serverStrea
 	return ret
 }
 
-// StreamMediaMulticastParams used to request specific Multicast configuration for each media in a stream
+// StreamMediaMulticastParams specifies the multicast configuration for a media.
+// IP must be non-nil, RTPPort must be non-zero and even, and RTCPPort must be non-zero and equal to RTPPort + 1.
 type StreamMediaMulticastParams struct {
 	IP       net.IP
 	RTPPort  int
@@ -61,7 +62,7 @@ type ServerStream struct {
 	// Stream description.
 	Desc *description.Session
 
-	// (optional) Stream-specific Multicast settings.
+	// (optional) Stream-specific multicast settings.
 	MulticastParams map[*description.Media]StreamMediaMulticastParams
 
 	descMutex            sync.RWMutex
@@ -85,6 +86,17 @@ func (st *ServerStream) Initialize() error {
 	st.medias = make(map[*description.Media]*serverStreamMedia, len(st.Desc.Medias))
 
 	for i, medi := range st.Desc.Medias {
+		if params, ok := st.MulticastParams[medi]; ok {
+			if params.IP == nil || params.RTPPort == 0 || params.RTCPPort == 0 {
+				return fmt.Errorf("multicast parameters require an IP and non-zero RTP and RTCP ports")
+			}
+
+			err := validateMulticastPorts(params.RTPPort, params.RTCPPort)
+			if err != nil {
+				return err
+			}
+		}
+
 		localSSRCs, err := generateLocalSSRCs(
 			serverStreamExtractExistingSSRCs(st.medias),
 			medi.Formats,
@@ -246,33 +258,24 @@ func (st *ServerStream) readerAdd(ss *ServerSession) error {
 		return liberrors.ErrServerStreamClosed{}
 	}
 
+	// allocate multicast writers of every track during the first SETUP.
 	if ss.setuppedTransport.Protocol == ProtocolUDPMulticast {
 		if st.multicastReaderCount == 0 {
 			for i, medi := range st.Desc.Medias {
 				ssm := st.medias[medi]
 
-				var ip net.IP
-				var rtpPort int
-				var rtcpPort int
+				params, hasMulticastParams := st.MulticastParams[ssm.media]
+				if !hasMulticastParams {
+					params.RTPPort = st.Server.MulticastRTPPort
+					params.RTCPPort = st.Server.MulticastRTCPPort
+				}
 
-				if params, ok := st.MulticastParams[ssm.media]; ok {
-					ip = params.IP
-					rtpPort = params.RTPPort
-					rtcpPort = params.RTCPPort
-				} else {
-					var err error
-					ip, err = st.Server.takeMulticastIP()
-					if err != nil {
-						for _, prev := range st.Desc.Medias[:i] {
-							prevMedia := st.medias[prev]
-							prevMedia.multicastWriter.close()
-							prevMedia.multicastWriter = nil
-						}
-						return err
+				ip, err := st.Server.acquireMulticastIP(params.IP, params.RTPPort)
+				if err != nil {
+					for _, prev := range st.Desc.Medias[:i] {
+						st.closeMulticastWriter(st.medias[prev])
 					}
-
-					rtpPort = st.Server.MulticastRTPPort
-					rtcpPort = st.Server.MulticastRTCPPort
+					return err
 				}
 
 				smm := &serverMulticastWriterMedia{
@@ -284,20 +287,21 @@ func (st *ServerStream) readerAdd(ss *ServerSession) error {
 					writeQueueSize:     st.Server.WriteQueueSize,
 					writeTimeout:       st.Server.WriteTimeout,
 					ip:                 ip,
-					rtpPort:            rtpPort,
-					rtcpPort:           rtcpPort,
+					rtpPort:            params.RTPPort,
+					rtcpPort:           params.RTCPPort,
 					srtpOutCtx:         ssm.srtpOutCtx,
 					onListenError:      st.Server.listenError,
 				}
-				err := smm.initialize()
+				err = smm.initialize()
 				if err != nil {
+					st.Server.releaseMulticastIP(ip, params.RTPPort)
+
 					for _, prev := range st.Desc.Medias[:i] {
-						prevMedia := st.medias[prev]
-						prevMedia.multicastWriter.close()
-						prevMedia.multicastWriter = nil
+						st.closeMulticastWriter(st.medias[prev])
 					}
 					return err
 				}
+
 				ssm.multicastWriter = smm
 
 				for _, ssf := range ssm.formats {
@@ -322,6 +326,12 @@ func (st *ServerStream) readerAdd(ss *ServerSession) error {
 	return nil
 }
 
+func (st *ServerStream) closeMulticastWriter(media *serverStreamMedia) {
+	media.multicastWriter.close()
+	st.Server.releaseMulticastIP(media.multicastWriter.ip, media.multicastWriter.rtpPort)
+	media.multicastWriter = nil
+}
+
 func (st *ServerStream) readerRemove(ss *ServerSession) {
 	st.mutex.Lock()
 	defer st.mutex.Unlock()
@@ -340,8 +350,7 @@ func (st *ServerStream) readerRemoveUnsafe(ss *ServerSession) {
 		st.multicastReaderCount--
 		if st.multicastReaderCount == 0 {
 			for _, media := range st.medias {
-				media.multicastWriter.close()
-				media.multicastWriter = nil
+				st.closeMulticastWriter(media)
 			}
 		}
 	}

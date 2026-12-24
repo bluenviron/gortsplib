@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -37,6 +38,18 @@ func extractPort(address string) (int, error) {
 	return int(tmp2), nil
 }
 
+func validateMulticastPorts(rtpPort int, rtcpPort int) error {
+	if (rtpPort % 2) != 0 {
+		return fmt.Errorf("RTP port (%d) must be even", rtpPort)
+	}
+
+	if rtcpPort != (rtpPort + 1) {
+		return fmt.Errorf("multicast RTP (%d) and RTCP (%d) ports must be consecutive", rtpPort, rtcpPort)
+	}
+
+	return nil
+}
+
 type serverFindOrCreateSessionRes struct {
 	ss  *ServerSession
 	err error
@@ -49,8 +62,19 @@ type serverFindOrCreateSessionReq struct {
 	res    chan serverFindOrCreateSessionRes
 }
 
-type serverTakeMulticastIPReq struct {
-	res chan net.IP
+type serverAcquireMulticastIPRes struct {
+	ip  net.IP
+	err error
+}
+
+type serverAcquireMulticastIPReq struct {
+	pair *ipPortPair
+	res  chan serverAcquireMulticastIPRes
+}
+
+type ipPortPair struct {
+	ip      netip.Addr
+	rtpPort int
 }
 
 // Server is a RTSP server.
@@ -152,6 +176,7 @@ type Server struct {
 	wg              sync.WaitGroup
 	multicastNet    *net.IPNet
 	multicastNextIP net.IP
+	multicastInUse  map[ipPortPair]struct{}
 	tcpListener     *serverTCPListener
 	udpRTPListener  *serverUDPListener
 	udpRTCPListener *serverUDPListener
@@ -167,7 +192,8 @@ type Server struct {
 	chHandleHTTPChannel   chan *ServerConn
 	chFindOrCreateSession chan serverFindOrCreateSessionReq
 	chCloseSession        chan *ServerSession
-	chTakeMulticastIP     chan serverTakeMulticastIPReq
+	chAcquireMulticastIP  chan serverAcquireMulticastIPReq
+	chReleaseMulticastIP  chan ipPortPair
 }
 
 // Start starts the server.
@@ -302,7 +328,8 @@ func (s *Server) Start() error {
 	}
 
 	if s.MulticastIPRange != "" {
-		if (s.MulticastRTPPort % 2) != 0 {
+		err := validateMulticastPorts(s.MulticastRTPPort, s.MulticastRTCPPort)
+		if err != nil {
 			s.ctxCancel()
 			if s.udpRTPListener != nil {
 				s.udpRTPListener.close()
@@ -310,22 +337,9 @@ func (s *Server) Start() error {
 			if s.udpRTCPListener != nil {
 				s.udpRTCPListener.close()
 			}
-			return fmt.Errorf("RTP port (%d) must be even", s.MulticastRTPPort)
+			return err
 		}
 
-		if s.MulticastRTCPPort != (s.MulticastRTPPort + 1) {
-			s.ctxCancel()
-			if s.udpRTPListener != nil {
-				s.udpRTPListener.close()
-			}
-			if s.udpRTCPListener != nil {
-				s.udpRTCPListener.close()
-			}
-			return fmt.Errorf("multicast RTP (%d) and RTCP (%d) ports must be consecutive",
-				s.MulticastRTPPort, s.MulticastRTCPPort)
-		}
-
-		var err error
 		_, s.multicastNet, err = net.ParseCIDR(s.MulticastIPRange)
 		if err != nil {
 			s.ctxCancel()
@@ -339,6 +353,7 @@ func (s *Server) Start() error {
 		}
 
 		s.multicastNextIP = s.multicastNet.IP
+		s.multicastInUse = make(map[ipPortPair]struct{})
 	}
 
 	s.conns = make(map[*ServerConn]struct{})
@@ -349,7 +364,8 @@ func (s *Server) Start() error {
 	s.chHandleHTTPChannel = make(chan *ServerConn)
 	s.chFindOrCreateSession = make(chan serverFindOrCreateSessionReq)
 	s.chCloseSession = make(chan *ServerSession)
-	s.chTakeMulticastIP = make(chan serverTakeMulticastIPReq)
+	s.chAcquireMulticastIP = make(chan serverAcquireMulticastIPReq)
+	s.chReleaseMulticastIP = make(chan ipPortPair)
 
 	s.tcpListener = &serverTCPListener{s: s}
 	err := s.tcpListener.initialize()
@@ -503,14 +519,12 @@ func (s *Server) runInner() error {
 			delete(s.sessions, ss.secretID)
 			ss.Close()
 
-		case req := <-s.chTakeMulticastIP:
-			ip32 := binary.BigEndian.Uint32(s.multicastNextIP)
-			mask := binary.BigEndian.Uint32(s.multicastNet.Mask)
-			ip32 = (ip32 & mask) | ((ip32 + 1) & ^mask)
-			ip := make(net.IP, 4)
-			binary.BigEndian.PutUint32(ip, ip32)
-			s.multicastNextIP = ip
-			req.res <- ip
+		case req := <-s.chAcquireMulticastIP:
+			ip, err := s.doAcquireMulticastIP(req.pair)
+			req.res <- serverAcquireMulticastIPRes{ip: ip, err: err}
+
+		case reservation := <-s.chReleaseMulticastIP:
+			delete(s.multicastInUse, reservation)
 
 		case <-s.ctx.Done():
 			return liberrors.ErrServerTerminated{}
@@ -541,14 +555,63 @@ func (s *Server) findOtherHTTPChannel(sc *ServerConn) *ServerConn {
 	return nil
 }
 
-func (s *Server) takeMulticastIP() (net.IP, error) {
-	res := make(chan net.IP)
+func (s *Server) doAcquireMulticastIP(pair *ipPortPair) (net.IP, error) {
+	if pair != nil {
+		if _, inUse := s.multicastInUse[*pair]; inUse {
+			return nil, liberrors.ErrServerMulticastIPUnavailable("multicast IP and RTP port are already in use")
+		}
+		s.multicastInUse[*pair] = struct{}{}
+		return pair.ip.AsSlice(), nil
+	}
+
+	start := binary.BigEndian.Uint32(s.multicastNextIP)
+	mask := binary.BigEndian.Uint32(s.multicastNet.Mask)
+	ip32 := start
+	var candidate [net.IPv4len]byte
+
+	for {
+		ip32 = (ip32 & mask) | ((ip32 + 1) & ^mask)
+		binary.BigEndian.PutUint32(candidate[:], ip32)
+
+		candidatePair := ipPortPair{ip: netip.AddrFrom4(candidate), rtpPort: s.MulticastRTPPort}
+		if _, inUse := s.multicastInUse[candidatePair]; !inUse {
+			s.multicastNextIP = candidate[:]
+			s.multicastInUse[candidatePair] = struct{}{}
+			return s.multicastNextIP, nil
+		}
+
+		if ip32 == start {
+			return nil, liberrors.ErrServerMulticastIPUnavailable("multicast IP range is exhausted")
+		}
+	}
+}
+
+func (s *Server) acquireMulticastIP(ip net.IP, rtpPort int) (net.IP, error) {
+	var req serverAcquireMulticastIPReq
+	if ip != nil {
+		addr, ok := netip.AddrFromSlice(ip)
+		if !ok {
+			return nil, fmt.Errorf("invalid multicast IP: %v", ip)
+		}
+		req.pair = &ipPortPair{ip: addr.Unmap(), rtpPort: rtpPort}
+	}
+
+	req.res = make(chan serverAcquireMulticastIPRes)
 	select {
-	case s.chTakeMulticastIP <- serverTakeMulticastIPReq{res: res}:
-		return <-res, nil
+	case s.chAcquireMulticastIP <- req:
+		ret := <-req.res
+		return ret.ip, ret.err
 
 	case <-s.ctx.Done():
 		return nil, liberrors.ErrServerTerminated{}
+	}
+}
+
+func (s *Server) releaseMulticastIP(ip net.IP, rtpPort int) {
+	addr, _ := netip.AddrFromSlice(ip)
+	select {
+	case s.chReleaseMulticastIP <- ipPortPair{ip: addr, rtpPort: rtpPort}:
+	case <-s.ctx.Done():
 	}
 }
 
