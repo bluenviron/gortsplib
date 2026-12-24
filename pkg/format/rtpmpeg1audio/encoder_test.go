@@ -482,3 +482,49 @@ func TestEncodeRandomInitialState(t *testing.T) {
 	require.NotEqual(t, nil, e.SSRC)
 	require.NotEqual(t, nil, e.InitialSequenceNumber)
 }
+
+func TestEncodeTimestamps(t *testing.T) {
+	for _, ca := range []struct {
+		name       string
+		header     []byte
+		frameLen   int
+		timestamps []uint32
+	}{
+		{
+			"mpeg-1 layer 3 44.1khz",
+			[]byte{0xff, 0xfb, 0x90, 0x64},
+			417,
+			[]uint32{0, 7053, 14106},
+		},
+		{
+			"mpeg-1 layer 2 48khz",
+			[]byte{0xff, 0xfd, 0xa4, 0x00},
+			576,
+			[]uint32{0, 4320, 8640, 12960},
+		},
+		{
+			"mpeg-2 layer 3 24khz",
+			[]byte{0xff, 0xf3, 0x84, 0xc4},
+			192,
+			[]uint32{0, 15120},
+		},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			e := &rtpmpeg1audio.Encoder{}
+			err := e.Init()
+			require.NoError(t, err)
+
+			frame := make([]byte, ca.frameLen)
+			copy(frame, ca.header)
+
+			pkts, err := e.Encode([][]byte{frame, frame, frame, frame, frame, frame, frame, frame})
+			require.NoError(t, err)
+
+			timestamps := make([]uint32, len(pkts))
+			for i, pkt := range pkts {
+				timestamps[i] = pkt.Timestamp
+			}
+			require.Equal(t, ca.timestamps, timestamps)
+		})
+	}
+}

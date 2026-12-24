@@ -12,6 +12,7 @@ const (
 	rtpVersion            = 2
 	defaultPayloadMaxSize = 1450 // 1500 (UDP MTU) - 20 (IP header) - 8 (UDP header) - 12 (RTP header) - 10 (SRTP overhead)
 	payloadType           = 14
+	clockRate             = 90000
 )
 
 func randUint32() (uint32, error) {
@@ -108,7 +109,7 @@ func (e *Encoder) Encode(frames [][]byte) ([]*rtp.Packet, error) {
 						return nil, err
 					}
 
-					timestamp += uint32(h.SampleCount())
+					timestamp += uint32(h.SampleCount() * clockRate / h.SampleRate)
 				}
 			}
 
