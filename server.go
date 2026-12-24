@@ -49,7 +49,7 @@ type serverFindOrCreateSessionReq struct {
 	res    chan serverFindOrCreateSessionRes
 }
 
-type serverGetMulticastIPReq struct {
+type serverTakeMulticastIPReq struct {
 	res chan net.IP
 }
 
@@ -167,7 +167,7 @@ type Server struct {
 	chHandleHTTPChannel   chan *ServerConn
 	chFindOrCreateSession chan serverFindOrCreateSessionReq
 	chCloseSession        chan *ServerSession
-	chGetMulticastIP      chan serverGetMulticastIPReq
+	chTakeMulticastIP     chan serverTakeMulticastIPReq
 }
 
 // Start starts the server.
@@ -349,7 +349,7 @@ func (s *Server) Start() error {
 	s.chHandleHTTPChannel = make(chan *ServerConn)
 	s.chFindOrCreateSession = make(chan serverFindOrCreateSessionReq)
 	s.chCloseSession = make(chan *ServerSession)
-	s.chGetMulticastIP = make(chan serverGetMulticastIPReq)
+	s.chTakeMulticastIP = make(chan serverTakeMulticastIPReq)
 
 	s.tcpListener = &serverTCPListener{s: s}
 	err := s.tcpListener.initialize()
@@ -503,7 +503,7 @@ func (s *Server) runInner() error {
 			delete(s.sessions, ss.secretID)
 			ss.Close()
 
-		case req := <-s.chGetMulticastIP:
+		case req := <-s.chTakeMulticastIP:
 			ip32 := binary.BigEndian.Uint32(s.multicastNextIP)
 			mask := binary.BigEndian.Uint32(s.multicastNet.Mask)
 			ip32 = (ip32 & mask) | ((ip32 + 1) & ^mask)
@@ -541,10 +541,10 @@ func (s *Server) findOtherHTTPChannel(sc *ServerConn) *ServerConn {
 	return nil
 }
 
-func (s *Server) getMulticastIP() (net.IP, error) {
+func (s *Server) takeMulticastIP() (net.IP, error) {
 	res := make(chan net.IP)
 	select {
-	case s.chGetMulticastIP <- serverGetMulticastIPReq{res: res}:
+	case s.chTakeMulticastIP <- serverTakeMulticastIPReq{res: res}:
 		return <-res, nil
 
 	case <-s.ctx.Done():

@@ -261,7 +261,7 @@ func (st *ServerStream) readerAdd(ss *ServerSession) error {
 					rtcpPort = params.RTCPPort
 				} else {
 					var err error
-					ip, err = st.Server.getMulticastIP()
+					ip, err = st.Server.takeMulticastIP()
 					if err != nil {
 						for _, prev := range st.Desc.Medias[:i] {
 							prevMedia := st.medias[prev]
