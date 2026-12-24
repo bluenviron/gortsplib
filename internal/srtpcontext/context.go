@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -177,8 +178,11 @@ func (c *Context) FromMIKEY(mikeyMsg *mikey.Message) error {
 		return fmt.Errorf("multiple keys are present")
 	}
 
-	if len(kemacPayload.SubPayloads[0].KeyData) != KeyLength {
-		return fmt.Errorf("unexpected key size: %d", len(kemacPayload.SubPayloads[0].KeyData))
+	// the master salt is either appended to the master key or in a dedicated field.
+	key := slices.Concat(kemacPayload.SubPayloads[0].KeyData, kemacPayload.SubPayloads[0].SaltData)
+
+	if len(key) != KeyLength {
+		return fmt.Errorf("unexpected key size: %d", len(key))
 	}
 
 	ssrcs := make([]uint32, len(mikeyMsg.Header.CSIDMapInfo))
@@ -189,7 +193,7 @@ func (c *Context) FromMIKEY(mikeyMsg *mikey.Message) error {
 		startROCs[i] = entry.ROC
 	}
 
-	c.Key = kemacPayload.SubPayloads[0].KeyData
+	c.Key = key
 	c.MKI = kemacPayload.SubPayloads[0].SPI
 	c.SSRCs = ssrcs
 	c.StartROCs = startROCs
