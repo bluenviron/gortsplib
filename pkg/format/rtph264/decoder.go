@@ -72,9 +72,10 @@ func auSize(au [][]byte) int {
 	return s
 }
 
-func auIsOnlySEI(au [][]byte) bool {
+func auIsOnlySEIOrFiller(au [][]byte) bool {
 	for _, nalu := range au {
-		if h264.NALUType(nalu[0]&0x1F) != h264.NALUTypeSEI {
+		typ := h264.NALUType(nalu[0] & 0x1F)
+		if typ != h264.NALUTypeSEI && typ != h264.NALUTypeFillerData {
 			return false
 		}
 	}
@@ -99,8 +100,8 @@ type Decoder struct {
 	frameBufferLen       int
 	frameBufferSize      int
 	frameBufferTimestamp uint32
-	lastNonSEITimestamp  uint32
-	lastNonSEIReceived   bool
+	lastAUTimestamp      uint32
+	lastAUReceived       bool
 }
 
 // Init initializes the decoder.
@@ -286,6 +287,11 @@ func (d *Decoder) Decode2(pkt *rtp.Packet) ([][]byte, uint32, error) {
 	var ret [][]byte
 	var retTimestamp uint32
 
+	// drop SEIs and filler data that are not followed by a picture with the same timestamp.
+	if d.frameBuffer != nil && pkt.Timestamp != d.frameBufferTimestamp && auIsOnlySEIOrFiller(d.frameBuffer) {
+		d.resetFrameBuffer()
+	}
+
 	// support splitting access units by timestamp.
 	// (some cameras do not use the Marker field, like the FLIR M400)
 	if d.frameBuffer != nil && pkt.Timestamp != d.frameBufferTimestamp {
@@ -307,22 +313,22 @@ func (d *Decoder) Decode2(pkt *rtp.Packet) ([][]byte, uint32, error) {
 			return nil, 0, ErrMorePacketsNeeded
 		}
 
+		// SEIs and filler data might be sent in their own access unit.
+		// Merge them with the next picture when leading, drop them when trailing.
+		if auIsOnlySEIOrFiller(d.frameBuffer) {
+			if d.lastAUReceived && pkt.Timestamp == d.lastAUTimestamp {
+				d.resetFrameBuffer()
+			}
+			return nil, 0, ErrMorePacketsNeeded
+		}
+
 		ret = d.frameBuffer
 		retTimestamp = d.frameBufferTimestamp
 		d.resetFrameBuffer()
 	}
 
-	// Drop trailing SEI-only access units, since they are supposed to lead access units.
-	// These cause problems in downstream components (DTS extractor, recorder).
-	if auIsOnlySEI(ret) {
-		if d.lastNonSEIReceived && retTimestamp == d.lastNonSEITimestamp {
-			return nil, 0, ErrMorePacketsNeeded
-		}
-		d.lastNonSEIReceived = false
-	} else {
-		d.lastNonSEITimestamp = retTimestamp
-		d.lastNonSEIReceived = true
-	}
+	d.lastAUTimestamp = retTimestamp
+	d.lastAUReceived = true
 
 	return ret, retTimestamp, nil
 }
