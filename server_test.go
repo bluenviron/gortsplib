@@ -466,6 +466,20 @@ func TestServerErrorInvalidUDPPorts(t *testing.T) {
 	})
 }
 
+func TestServerErrorInvalidMulticastRange(t *testing.T) {
+	for _, address := range []string{"192.0.2.0/24", "224.0.0.0/3", "2001:db8::/64", "ff02::/7"} {
+		t.Run(address, func(t *testing.T) {
+			s := &gortsplib.Server{
+				RTSPAddress:       "127.0.0.1:0",
+				MulticastIPRange:  address,
+				MulticastRTPPort:  8000,
+				MulticastRTCPPort: 8001,
+			}
+			require.EqualError(t, s.Start(), "MulticastIPRange must contain only multicast addresses")
+		})
+	}
+}
+
 func TestServerConnClose(t *testing.T) {
 	nconnClosed := make(chan struct{})
 

@@ -59,6 +59,63 @@ func multicastCapableIP(t *testing.T) string {
 	return ""
 }
 
+func multicastIPv6TestIP(t *testing.T) string {
+	t.Helper()
+	intfs, err := net.Interfaces()
+	require.NoError(t, err)
+
+	for _, intf := range intfs {
+		if (intf.Flags & (net.FlagUp | net.FlagMulticast)) != net.FlagUp|net.FlagMulticast {
+			continue
+		}
+
+		group := &net.UDPAddr{IP: net.ParseIP("ff12::676f:7274:73ff"), Zone: intf.Name}
+		receiver, err2 := net.ListenMulticastUDP("udp6", &intf, group)
+		if err2 != nil {
+			continue
+		}
+		group.Port = receiver.LocalAddr().(*net.UDPAddr).Port
+		sender, err2 := net.DialUDP("udp6", nil, group)
+		if err2 != nil {
+			require.NoError(t, receiver.Close())
+			continue
+		}
+		ip := sender.LocalAddr().(*net.UDPAddr).IP
+		require.NoError(t, sender.SetWriteDeadline(time.Now().Add(100*time.Millisecond)))
+		_, writeErr := sender.Write([]byte{1})
+		require.NoError(t, sender.Close())
+		require.NoError(t, receiver.SetReadDeadline(time.Now().Add(100*time.Millisecond)))
+		var buf [1]byte
+		_, _, readErr := receiver.ReadFromUDP(buf[:])
+		require.NoError(t, receiver.Close())
+		if writeErr == nil && readErr == nil && ip.IsLinkLocalUnicast() {
+			return ip.String() + "%" + intf.Name
+		}
+	}
+
+	t.Skip("no usable link-local IPv6 multicast interface")
+	return ""
+}
+
+func multicastIPv6TestPorts(t *testing.T) [2]int {
+	t.Helper()
+
+	for range 10 {
+		first, err := net.ListenUDP("udp6", &net.UDPAddr{})
+		require.NoError(t, err)
+		port := first.LocalAddr().(*net.UDPAddr).Port
+		second, err := net.ListenUDP("udp6", &net.UDPAddr{Port: port ^ 1})
+		require.NoError(t, first.Close())
+		if err == nil {
+			require.NoError(t, second.Close())
+			return [2]int{port &^ 1, port | 1}
+		}
+	}
+
+	t.Fatal("no consecutive UDP ports available")
+	return [2]int{}
+}
+
 func mediaURL(t *testing.T, baseURL *base.URL, media *description.Media) *base.URL {
 	t.Helper()
 	u, err := media.URL(baseURL)
@@ -907,7 +964,6 @@ func TestServerPlayDecodeErrors(t *testing.T) {
 
 func TestServerPlayVLCMulticast(t *testing.T) {
 	var stream *gortsplib.ServerStream
-	listenIP := multicastCapableIP(t)
 
 	s := &gortsplib.Server{
 		Handler: &testServerHandler{
@@ -917,8 +973,8 @@ func TestServerPlayVLCMulticast(t *testing.T) {
 				}, stream, nil
 			},
 		},
-		RTSPAddress:       listenIP + ":8554",
-		MulticastIPRange:  "224.1.0.0/16",
+		RTSPAddress:       "127.0.0.1:0",
+		MulticastIPRange:  "239.10.5.7/16",
 		MulticastRTPPort:  8000,
 		MulticastRTCPPort: 8001,
 	}
@@ -935,14 +991,15 @@ func TestServerPlayVLCMulticast(t *testing.T) {
 	require.NoError(t, err)
 	defer stream.Close()
 
-	nconn, err := net.Dial("tcp", listenIP+":8554")
+	addr := s.NetListener().Addr().String()
+	nconn, err := net.Dial("tcp", addr)
 	require.NoError(t, err)
 	defer nconn.Close()
 	conn := conn.NewConn(bufio.NewReader(nconn), nconn)
 
 	res, err := writeReqReadRes(conn, base.Request{
 		Method: base.Describe,
-		URL:    mustParseURL("rtsp://" + listenIP + ":8554/teststream?vlcmulticast"),
+		URL:    mustParseURL("rtsp://" + addr + "/teststream?vlcmulticast"),
 		Header: base.Header{
 			"CSeq": base.HeaderValue{"1"},
 		},
@@ -953,7 +1010,8 @@ func TestServerPlayVLCMulticast(t *testing.T) {
 	desc, err := sdpunmarshaler.Unmarshal(res.Body)
 	require.NoError(t, err)
 
-	require.Equal(t, "224.1.0.0", desc.ConnectionInformation.Address.Address)
+	require.Equal(t, "IP4", desc.ConnectionInformation.AddressType)
+	require.Equal(t, "239.10.0.0", desc.ConnectionInformation.Address.Address)
 }
 
 func TestServerPlayTCPResponseBeforeFrames(t *testing.T) {
@@ -3295,6 +3353,129 @@ func TestServerPlayMulticastSameIPReaders(t *testing.T) {
 	requireSignal(t, chB, "reader B stopped receiving RTCP after reader A left")
 }
 
+func TestServerPlayIPv6Multicast(t *testing.T) {
+	ip := multicastIPv6TestIP(t)
+	ports := multicastIPv6TestPorts(t)
+	const group = "ff12::676f:7274:7300"
+
+	var stream *gortsplib.ServerStream
+	ready := make(chan struct{})
+	feedback := make(chan *description.Media, 1)
+	s := &gortsplib.Server{
+		RTSPAddress:        net.JoinHostPort(ip, "0"),
+		MulticastIPRange:   group + "/127",
+		MulticastRTPPort:   ports[0],
+		MulticastRTCPPort:  ports[1],
+		SenderReportPeriod: 100 * time.Millisecond,
+		Handler: &testServerHandler{
+			onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
+				<-ready
+				return &base.Response{StatusCode: base.StatusOK}, stream, nil
+			},
+			onSetup: func(_ *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
+				<-ready
+				return &base.Response{StatusCode: base.StatusOK}, stream, nil
+			},
+			onPlay: func(ctx *gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {
+				ctx.Session.OnPacketRTCPAny(func(medi *description.Media, pkt rtcp.Packet) {
+					if _, ok := pkt.(*rtcp.ReceiverReport); ok {
+						select {
+						case feedback <- medi:
+						default:
+						}
+					}
+				})
+				return &base.Response{StatusCode: base.StatusOK}, nil
+			},
+		},
+	}
+	require.NoError(t, s.Start())
+	defer s.Close()
+
+	media1, media2, media3 := *testH264Media, *testH264Media, *testH264Media
+	const overrideGroup = "ff12::676f:7274:7310"
+	stream = &gortsplib.ServerStream{
+		Server: s,
+		Desc:   &description.Session{Medias: []*description.Media{&media1, &media2, &media3}},
+		MulticastParams: map[*description.Media]gortsplib.StreamMediaMulticastParams{
+			&media3: {IP: net.ParseIP(overrideGroup), RTPPort: ports[0], RTCPPort: ports[1]},
+		},
+	}
+	require.NoError(t, stream.Initialize())
+	defer stream.Close()
+	close(ready)
+
+	port := s.NetListener().Addr().(*net.TCPAddr).Port
+	u := &base.URL{Scheme: "rtsp", Host: net.JoinHostPort(ip, strconv.Itoa(port)), Path: "/teststream"}
+	c := &gortsplib.Client{
+		Scheme:               u.Scheme,
+		Host:                 u.Host,
+		Protocol:             new(gortsplib.ProtocolUDPMulticast),
+		ReadTimeout:          3 * time.Second,
+		ReceiverReportPeriod: 100 * time.Millisecond,
+	}
+	require.NoError(t, c.Start())
+	defer c.Close()
+
+	vlcURL := u.Clone()
+	vlcURL.RawQuery = "vlcmulticast"
+	_, res, err := c.Describe(vlcURL)
+	require.NoError(t, err)
+	require.Contains(t, string(res.Body), "c=IN IP6 "+group+"\r\n")
+
+	desc, _, err := c.Describe(u)
+	require.NoError(t, err)
+	require.Len(t, desc.Medias, 3)
+	for i, expectedGroup := range []string{"ff12::676f:7274:7301", group, overrideGroup} {
+		res, err = c.Setup(desc.BaseURL, desc.Medias[i], 0, 0)
+		require.NoError(t, err)
+		var transport headers.Transport
+		require.NoError(t, transport.Unmarshal(res.Header["Transport"]))
+		require.Equal(t, new(expectedGroup), transport.Destination2)
+		require.Equal(t, &ports, transport.Ports)
+		require.Nil(t, transport.TTL)
+	}
+
+	rtpReceived := make(chan *description.Media, 1)
+	senderReport := make(chan *description.Media, 1)
+	c.OnPacketRTPAny(func(medi *description.Media, _ format.Format, _ *rtp.Packet) {
+		select {
+		case rtpReceived <- medi:
+		default:
+		}
+	})
+	c.OnPacketRTCPAny(func(medi *description.Media, pkt rtcp.Packet) {
+		if _, ok := pkt.(*rtcp.SenderReport); ok {
+			select {
+			case senderReport <- medi:
+			default:
+			}
+		}
+	})
+	_, err = c.Play(nil)
+	require.NoError(t, err)
+
+	require.NoError(t, stream.WritePacketRTP(&media3, &testRTPPacket))
+	select {
+	case media := <-rtpReceived:
+		require.Same(t, desc.Medias[2], media)
+	case <-time.After(2 * time.Second):
+		t.Fatal("client did not receive multicast RTP")
+	}
+	select {
+	case media := <-senderReport:
+		require.Same(t, desc.Medias[2], media)
+	case <-time.After(2 * time.Second):
+		t.Fatal("client did not receive a multicast RTCP sender report")
+	}
+	select {
+	case media := <-feedback:
+		require.Same(t, &media3, media)
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not receive a multicast RTCP receiver report")
+	}
+}
+
 func TestServerPlayMulticastParamsInvalid(t *testing.T) {
 	const multicastIP = "239.255.0.1"
 	s := &gortsplib.Server{
@@ -3316,6 +3497,12 @@ func TestServerPlayMulticastParamsInvalid(t *testing.T) {
 			name:  "missing IP",
 			ports: [2]int{18000, 18001},
 			err:   "multicast parameters require an IP and non-zero RTP and RTCP ports",
+		},
+		{
+			name:  "unicast IP",
+			ip:    "2001:db8::1",
+			ports: [2]int{18000, 18001},
+			err:   "invalid multicast IP: 2001:db8::1",
 		},
 		{
 			name:  "missing RTP port",
@@ -3358,6 +3545,7 @@ func TestServerPlayMulticastParamsInvalid(t *testing.T) {
 func TestServerPlayMulticastIPReservations(t *testing.T) {
 	for _, ca := range []struct {
 		name        string
+		ipv6        bool
 		firstPorts  [2]int
 		secondPorts [2]int
 		setupError  string
@@ -3389,14 +3577,31 @@ func TestServerPlayMulticastIPReservations(t *testing.T) {
 			firstPorts:  [2]int{18000, 18001},
 			secondPorts: [2]int{18002, 18003},
 		},
+		{
+			name:       "IPv6 explicit then automatic on same ports",
+			ipv6:       true,
+			firstPorts: [2]int{18000, 18001},
+			setupError: "multicast IP range is exhausted",
+		},
+		{
+			name:        "IPv6 automatic then explicit on same ports",
+			ipv6:        true,
+			secondPorts: [2]int{18000, 18001},
+			setupError:  "multicast IP and RTP port are already in use",
+		},
 	} {
 		t.Run(ca.name, func(t *testing.T) {
+			listenIP, group, prefix := "127.0.0.1", "239.255.0.1", "/32"
+			if ca.ipv6 {
+				listenIP, group, prefix = multicastIPv6TestIP(t), "ff12::676f:7274:7301", "/128"
+			}
+
 			streams := make(map[string]*gortsplib.ServerStream)
 			streamsReady := make(chan struct{})
 			connErrors := make(chan error, 3)
 			s := &gortsplib.Server{
-				RTSPAddress:       "127.0.0.1:0",
-				MulticastIPRange:  "239.255.0.1/32",
+				RTSPAddress:       net.JoinHostPort(listenIP, "0"),
+				MulticastIPRange:  group + prefix,
 				MulticastRTPPort:  18000,
 				MulticastRTCPPort: 18001,
 				Handler: &testServerHandler{
@@ -3419,7 +3624,7 @@ func TestServerPlayMulticastIPReservations(t *testing.T) {
 				}
 				if ports != [2]int{} {
 					stream.MulticastParams = map[*description.Media]gortsplib.StreamMediaMulticastParams{
-						testH264Media: {IP: net.ParseIP("239.255.0.1"), RTPPort: ports[0], RTCPPort: ports[1]},
+						testH264Media: {IP: net.ParseIP(group), RTPPort: ports[0], RTCPPort: ports[1]},
 					}
 				}
 				require.NoError(t, stream.Initialize())
@@ -3428,7 +3633,8 @@ func TestServerPlayMulticastIPReservations(t *testing.T) {
 			}
 			close(streamsReady)
 
-			addr := s.NetListener().Addr().String()
+			port := s.NetListener().Addr().(*net.TCPAddr).Port
+			addr := net.JoinHostPort(listenIP, strconv.Itoa(port))
 			dial := func() *conn.Conn {
 				nconn, err := net.DialTimeout("tcp", addr, time.Second)
 				require.NoError(t, err)
@@ -3440,14 +3646,14 @@ func TestServerPlayMulticastIPReservations(t *testing.T) {
 				Protocol: headers.TransportProtocolUDP,
 				Delivery: new(headers.TransportDeliveryMulticast),
 			}
-			firstURL := "rtsp://" + addr + "/first/trackID=0"
-			secondURL := "rtsp://" + addr + "/second/trackID=0"
+			firstURL := (&base.URL{Scheme: "rtsp", Host: addr, Path: "/first/trackID=0"}).String()
+			secondURL := (&base.URL{Scheme: "rtsp", Host: addr, Path: "/second/trackID=0"}).String()
 			_, th := doSetup(t, dial(), firstURL, transport, "")
-			require.Equal(t, "239.255.0.1", *th.Destination2)
+			require.Equal(t, group, *th.Destination2)
 
 			if ca.setupError == "" {
 				_, th = doSetup(t, dial(), secondURL, transport, "")
-				require.Equal(t, "239.255.0.1", *th.Destination2)
+				require.Equal(t, group, *th.Destination2)
 				ports := ca.secondPorts
 				if ports == [2]int{} {
 					ports = [2]int{s.MulticastRTPPort, s.MulticastRTCPPort}
@@ -3476,7 +3682,7 @@ func TestServerPlayMulticastIPReservations(t *testing.T) {
 			streams["/first"].Close()
 
 			_, th = doSetup(t, dial(), secondURL, transport, "")
-			require.Equal(t, "239.255.0.1", *th.Destination2)
+			require.Equal(t, group, *th.Destination2)
 		})
 	}
 }
