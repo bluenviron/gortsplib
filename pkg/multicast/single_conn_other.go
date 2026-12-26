@@ -5,25 +5,50 @@ package multicast
 import (
 	"net"
 	"strconv"
-	"syscall"
-	"time"
 
 	"golang.org/x/net/ipv4"
-
-	"github.com/bluenviron/gortsplib/v5/pkg/udpbufsize"
+	"golang.org/x/net/ipv6"
 )
 
-const (
-	// same size as GStreamer's rtspsrc
-	multicastTTL = 16
-)
+func listenMulticastSocket(
+	addr *net.UDPAddr,
+	listenPacket func(network, address string) (net.PacketConn, error),
+) (net.PacketConn, error) {
+	if addr.IP.To4() != nil {
+		return listenPacket("udp4", "224.0.0.0:"+strconv.Itoa(addr.Port))
+	}
 
-// singleConn is a multicast connection
-// that works on a single interface.
-type singleConn struct {
-	addr   *net.UDPAddr
-	conn   *net.UDPConn
-	connIP *ipv4.PacketConn
+	// Passing a multicast address makes net.ListenPacket use a reusable
+	// wildcard socket, allowing distinct groups to use the same port.
+	return listenPacket("udp6", net.JoinHostPort(addr.IP.String(), strconv.Itoa(addr.Port)))
+}
+
+func joinMulticastGroup(conn net.PacketConn, addr *net.UDPAddr, intf *net.Interface) error {
+	if addr.IP.To4() != nil {
+		return ipv4.NewPacketConn(conn).JoinGroup(intf, addr)
+	}
+
+	return ipv6.NewPacketConn(conn).JoinGroup(intf, addr)
+}
+
+func setMulticastOutput(conn *net.UDPConn, ip net.IP, intf *net.Interface) error {
+	if ip.To4() != nil {
+		connIP := ipv4.NewPacketConn(conn)
+		err := connIP.SetMulticastInterface(intf)
+		if err != nil {
+			return err
+		}
+
+		return connIP.SetMulticastTTL(multicastTTL)
+	}
+
+	connIP := ipv6.NewPacketConn(conn)
+	err := connIP.SetMulticastInterface(intf)
+	if err != nil {
+		return err
+	}
+
+	return connIP.SetMulticastHopLimit(multicastTTL)
 }
 
 // NewSingleConn allocates a single-interface multicast connection.
@@ -32,90 +57,33 @@ func NewSingleConn(
 	address string,
 	listenPacket func(network, address string) (net.PacketConn, error),
 ) (Conn, error) {
-	addr, err := net.ResolveUDPAddr("udp4", address)
+	addr, err := resolveMulticastAddr(address)
 	if err != nil {
 		return nil, err
 	}
 
-	tmp, err := listenPacket("udp4", "224.0.0.0:"+strconv.FormatInt(int64(addr.Port), 10))
+	tmp, err := listenMulticastSocket(addr, listenPacket)
 	if err != nil {
 		return nil, err
 	}
+
 	conn := tmp.(*net.UDPConn)
-
-	connIP := ipv4.NewPacketConn(conn)
-
-	err = connIP.JoinGroup(intf, &net.UDPAddr{IP: addr.IP})
+	err = joinMulticastGroup(conn, addr, intf)
 	if err != nil {
 		conn.Close() //nolint:errcheck
 		return nil, err
 	}
 
-	err = connIP.SetMulticastInterface(intf)
+	err = setMulticastOutput(conn, addr.IP, intf)
 	if err != nil {
 		conn.Close() //nolint:errcheck
 		return nil, err
 	}
 
-	err = connIP.SetMulticastTTL(multicastTTL)
-	if err != nil {
-		conn.Close() //nolint:errcheck
-		return nil, err
+	var zone string
+	if intf != nil {
+		zone = intf.Name
 	}
 
-	return &singleConn{
-		addr:   addr,
-		conn:   conn,
-		connIP: connIP,
-	}, nil
-}
-
-// Close implements Conn.
-func (c *singleConn) Close() error {
-	return c.conn.Close()
-}
-
-// SetReadBuffer implements Conn.
-func (c *singleConn) SetReadBuffer(bytes int) error {
-	return c.conn.SetReadBuffer(bytes)
-}
-
-// SetWriteBuffer implements Conn.
-func (c *singleConn) SetWriteBuffer(bytes int) error {
-	return udpbufsize.SetWriteSize(c.conn, bytes)
-}
-
-// SyscallConn implements Conn.
-func (c *singleConn) SyscallConn() (syscall.RawConn, error) {
-	return c.conn.SyscallConn()
-}
-
-// LocalAddr implements Conn.
-func (c *singleConn) LocalAddr() net.Addr {
-	return c.conn.LocalAddr()
-}
-
-// SetDeadline implements Conn.
-func (c *singleConn) SetDeadline(_ time.Time) error {
-	panic("unimplemented")
-}
-
-// SetReadDeadline implements Conn.
-func (c *singleConn) SetReadDeadline(t time.Time) error {
-	return c.conn.SetReadDeadline(t)
-}
-
-// SetWriteDeadline implements Conn.
-func (c *singleConn) SetWriteDeadline(t time.Time) error {
-	return c.conn.SetWriteDeadline(t)
-}
-
-// WriteTo implements Conn.
-func (c *singleConn) WriteTo(b []byte, addr net.Addr) (int, error) {
-	return c.conn.WriteTo(b, addr)
-}
-
-// ReadFrom implements Conn.
-func (c *singleConn) ReadFrom(b []byte) (int, net.Addr, error) {
-	return c.conn.ReadFrom(b)
+	return &singleConn{UDPConn: conn, zone: zone}, nil
 }

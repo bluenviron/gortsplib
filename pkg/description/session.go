@@ -3,6 +3,7 @@ package description
 import (
 	"encoding/base64"
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"github.com/pion/sdp/v3"
@@ -68,8 +69,13 @@ type Session struct {
 	// Title of the stream (optional).
 	Title string
 
-	// Whether to use multicast.
+	// Whether to advertise 224.1.0.0 as the multicast address in SDP.
+	//
+	// Deprecated: use MulticastIP instead.
 	Multicast bool
+
+	// Optional multicast address to advertise in SDP.
+	MulticastIP netip.Addr
 
 	// key-mgmt attribute.
 	KeyMgmtMikey *mikey.Message
@@ -185,11 +191,16 @@ func (d Session) Marshal() ([]byte, error) {
 		sessionName = sdp.SessionName(" ")
 	}
 
-	var address string
+	address := "0.0.0.0"
+	addressType := "IP4"
 	if d.Multicast {
 		address = "224.1.0.0"
-	} else {
-		address = "0.0.0.0"
+	} else if d.MulticastIP.IsValid() {
+		ip := d.MulticastIP.Unmap()
+		address = ip.String()
+		if ip.Is6() {
+			addressType = "IP6"
+		}
 	}
 
 	sout := &sdp.SessionDescription{
@@ -203,7 +214,7 @@ func (d Session) Marshal() ([]byte, error) {
 		// required by Darwin Streaming Server
 		ConnectionInformation: &sdp.ConnectionInformation{
 			NetworkType: "IN",
-			AddressType: "IP4",
+			AddressType: addressType,
 			Address:     &sdp.Address{Address: address},
 		},
 		TimeDescriptions: []sdp.TimeDescription{
