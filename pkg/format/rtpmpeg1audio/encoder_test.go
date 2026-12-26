@@ -475,6 +475,58 @@ func TestEncode(t *testing.T) {
 	}
 }
 
+func TestEncodeTimestampRounding(t *testing.T) {
+	for _, ca := range []struct {
+		name            string
+		header          []byte
+		sampleRate      int64
+		payloadMaxSize  int
+		framesPerPacket int
+		packetsPerFrame int
+	}{
+		{"MPEG-1 Layer III aggregated", []byte{0xff, 0xfb, 0x90, 0x00}, 44100, 1450, 3, 1},
+		{"MPEG-2 Layer II fragmented", []byte{0xff, 0xf5, 0x80, 0x00}, 22050, 400, 1, 2},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			// Both headers describe 417-byte frames of 1152 samples. Use enough
+			// frames for per-frame truncation to lose a full RTP tick.
+			frame := make([]byte, 417)
+			copy(frame, ca.header)
+			frames := make([][]byte, 60)
+			for i := range frames {
+				frames[i] = frame
+			}
+
+			e := &rtpmpeg1audio.Encoder{PayloadMaxSize: ca.payloadMaxSize}
+			require.NoError(t, e.Init())
+
+			pkts, err := e.Encode(frames)
+			require.NoError(t, err)
+			require.Len(t, pkts, len(frames)/ca.framesPerPacket*ca.packetsPerFrame)
+			for i, pkt := range pkts {
+				firstFrame := i / ca.packetsPerFrame * ca.framesPerPacket
+				expected := uint32(int64(firstFrame) * 1152 * 90000 / ca.sampleRate)
+				require.Equal(t, expected, pkt.Timestamp, "packet %d", i)
+			}
+		})
+	}
+}
+
+func TestEncodeRejectsMixedSampleRates(t *testing.T) {
+	e := &rtpmpeg1audio.Encoder{}
+	require.NoError(t, e.Init())
+
+	// Both frames fit in a single packet, but their sample rates differ.
+	first := make([]byte, 417)
+	copy(first, []byte{0xff, 0xfb, 0x90, 0x00}) // 44.1 kHz
+	second := make([]byte, 384)
+	copy(second, []byte{0xff, 0xfb, 0x94, 0x00}) // 48 kHz
+
+	pkts, err := e.Encode([][]byte{first, second})
+	require.EqualError(t, err, "sample rate mismatch: expected 44100, got 48000")
+	require.Nil(t, pkts)
+}
+
 func TestEncodeRandomInitialState(t *testing.T) {
 	e := &rtpmpeg1audio.Encoder{}
 	err := e.Init()
