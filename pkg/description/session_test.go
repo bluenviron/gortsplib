@@ -1,6 +1,7 @@
 package description_test
 
 import (
+	"net/netip"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -998,6 +999,35 @@ func TestSessionMarshal(t *testing.T) {
 			byts, err := ca.desc.Marshal()
 			require.NoError(t, err)
 			require.Equal(t, ca.out, string(byts))
+		})
+	}
+}
+
+func TestSessionMarshalMulticast(t *testing.T) {
+	for _, ca := range []struct {
+		name        string
+		legacy      bool
+		addressType string
+		address     string
+	}{
+		{"IPv6", false, "IP6", "ff02::1234"},
+		{"deprecated flag takes precedence", true, "IP4", "224.1.0.0"},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			desc := description.Session{
+				Multicast:   ca.legacy,
+				MulticastIP: netip.MustParseAddr("ff02::1234"),
+				Medias: []*description.Media{{
+					Type:    description.MediaTypeVideo,
+					Formats: []format.Format{&format.H264{PayloadTyp: 96, PacketizationMode: 1}},
+				}},
+			}
+			byts, err := desc.Marshal()
+			require.NoError(t, err)
+			sd, err := sdpunmarshaler.Unmarshal(byts)
+			require.NoError(t, err)
+			require.Equal(t, ca.addressType, sd.ConnectionInformation.AddressType)
+			require.Equal(t, ca.address, sd.ConnectionInformation.Address.Address)
 		})
 	}
 }

@@ -466,6 +466,55 @@ func TestServerErrorInvalidUDPPorts(t *testing.T) {
 	})
 }
 
+func TestServerErrorInvalidMulticastRange(t *testing.T) {
+	for _, address := range []string{"192.0.2.0/24", "224.0.0.0/3", "2001:db8::/64", "ff02::/7"} {
+		t.Run(address, func(t *testing.T) {
+			s := &gortsplib.Server{
+				RTSPAddress:       "127.0.0.1:0",
+				MulticastIPRange:  address,
+				MulticastRTPPort:  8000,
+				MulticastRTCPPort: 8001,
+			}
+			require.EqualError(t, s.Start(), "MulticastIPRange must contain only multicast addresses")
+		})
+	}
+}
+
+func TestServerMulticastRangeScope(t *testing.T) {
+	for _, ca := range []struct {
+		prefix string
+		valid  bool
+	}{
+		{"224.1.0.0/16", true},
+		{"ff15::/16", true},
+		{"ff15::/64", true},
+		{"ff15::676f:7274:7301/128", true},
+		{"ff15::/15", false},
+		{"ff11::/64", false},
+		{"ff12::/64", false},
+		{"ff05::/64", false},
+		{"ff18::/64", false},
+	} {
+		t.Run(ca.prefix, func(t *testing.T) {
+			s := &gortsplib.Server{
+				RTSPAddress:       "127.0.0.1:0",
+				MulticastIPRange:  ca.prefix,
+				MulticastRTPPort:  8000,
+				MulticastRTCPPort: 8001,
+			}
+			err := s.Start()
+			if err == nil {
+				t.Cleanup(s.Close)
+			}
+			if ca.valid {
+				require.NoError(t, err)
+			} else {
+				require.EqualError(t, err, "MulticastIPRange must be within ff15::/16 for IPv6")
+			}
+		})
+	}
+}
+
 func TestServerConnClose(t *testing.T) {
 	nconnClosed := make(chan struct{})
 

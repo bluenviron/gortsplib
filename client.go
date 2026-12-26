@@ -124,20 +124,31 @@ func isAnyPort(p int) bool {
 	return p == 0 || p == 1
 }
 
+func resolveTransportIP(
+	resolveIPAddr func(network, address string) (*net.IPAddr, error),
+	host string,
+) (net.IP, error) {
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip, nil
+	}
+	addr, err := resolveIPAddr("ip", host)
+	if err != nil {
+		return nil, err
+	}
+	return addr.IP, nil
+}
+
 func sourceToIP(
 	resolveIPAddr func(network, address string) (*net.IPAddr, error),
 	source *string,
 ) (net.IP, error) {
 	if source != nil {
-		ip := net.ParseIP(*source)
-
-		if ip == nil {
-			addr, err := resolveIPAddr("ip", *source)
-			if err != nil {
-				return nil, fmt.Errorf("unable to solve source host: %w", err)
-			}
-
-			ip = addr.IP
+		ip, err := resolveTransportIP(resolveIPAddr, *source)
+		if err != nil {
+			return nil, fmt.Errorf("unable to solve source host: %w", err)
 		}
 
 		if ip != nil &&
@@ -337,14 +348,22 @@ func supportsGetParameter(header base.Header) bool {
 
 func interfaceOfConn(c net.Conn) (*net.Interface, error) {
 	var localIP net.IP
+	var zone string
 
 	switch addr := c.LocalAddr().(type) {
 	case *net.TCPAddr:
-		localIP = addr.IP
+		localIP, zone = addr.IP, addr.Zone
 	case *net.UDPAddr:
-		localIP = addr.IP
+		localIP, zone = addr.IP, addr.Zone
 	default:
 		return nil, fmt.Errorf("unknown connection type: %T", c.LocalAddr())
+	}
+
+	if zone != "" {
+		if index, err := strconv.Atoi(zone); err == nil {
+			return net.InterfaceByIndex(index)
+		}
+		return net.InterfaceByName(zone)
 	}
 
 	interfaces, err := net.Interfaces()
@@ -2074,19 +2093,24 @@ func (c *Client) doSetup(
 			remoteIP = c.nconn.RemoteAddr().(*net.TCPAddr).IP
 		}
 
-		var destIP net.IP
 		if thRes.Destination2 == nil {
 			return nil, liberrors.ErrClientTransportHeaderNoDestination{}
 		}
-		if ip := net.ParseIP(*thRes.Destination2); ip != nil {
-			destIP = ip
-		} else {
-			var addr *net.IPAddr
-			addr, err = c.ResolveIPAddr("ip", *thRes.Destination2)
-			if err != nil {
-				return nil, fmt.Errorf("unable to solve destination host: %w", err)
+
+		var destIP net.IP
+		destIP, err = resolveTransportIP(c.ResolveIPAddr, *thRes.Destination2)
+		if err != nil {
+			return nil, fmt.Errorf("unable to solve destination host: %w", err)
+		}
+
+		if !destIP.IsMulticast() {
+			return nil, liberrors.ErrClientTransportHeaderInvalid{Err: fmt.Errorf("destination is not a multicast address")}
+		}
+
+		if (destIP.To4() == nil) != (remoteIP.To4() == nil) {
+			return nil, liberrors.ErrClientTransportHeaderInvalid{
+				Err: fmt.Errorf("source and destination use different IP versions"),
 			}
-			destIP = addr.IP
 		}
 
 		if thRes.Ports == nil {
@@ -2116,12 +2140,20 @@ func (c *Client) doSetup(
 			IP:   remoteIP,
 			Port: thRes.Ports[0],
 		}
+		if remoteIP.IsLinkLocalUnicast() && remoteIP.To4() == nil {
+			udpRTPListener.writeAddr.Zone = intf.Name
+		}
 
 		udpRTCPListener.readIP = remoteIP
 		udpRTCPListener.readPort = thRes.Ports[1]
 		udpRTCPListener.writeAddr = &net.UDPAddr{
 			IP:   remoteIP,
 			Port: thRes.Ports[1],
+		}
+		if destIP.To4() == nil {
+			// IPv6 multicast feedback goes to the group on the joined interface.
+			udpRTCPListener.writeAddr.IP = destIP
+			udpRTCPListener.writeAddr.Zone = intf.Name
 		}
 
 	case ProtocolTCP:
