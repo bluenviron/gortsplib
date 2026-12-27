@@ -27,6 +27,7 @@ type packetConn interface {
 	net.PacketConn
 	SyscallConn() (syscall.RawConn, error)
 	SetReadBuffer(bytes int) error
+	SetWriteBuffer(bytes int) error
 }
 
 type clientUDPListener struct {
@@ -72,12 +73,7 @@ func (u *clientUDPListener) initialize() error {
 	}
 
 	if u.c.UDPWriteBufferSize != 0 {
-		var err error
-		if u.multicast {
-			err = u.pc.(multicast.Conn).SetWriteBuffer(u.c.UDPWriteBufferSize)
-		} else {
-			err = udpbufsize.SetWriteSize(u.pc, u.c.UDPWriteBufferSize)
-		}
+		err := udpbufsize.SetWriteSize(u.pc, u.c.UDPWriteBufferSize)
 		if err != nil {
 			u.pc.Close()
 			return err

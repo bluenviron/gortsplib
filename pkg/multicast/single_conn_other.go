@@ -51,8 +51,7 @@ func setMulticastOutput(conn *net.UDPConn, ip net.IP, intf *net.Interface) error
 	return connIP.SetMulticastHopLimit(multicastTTL)
 }
 
-// NewSingleConn allocates a single-interface multicast connection.
-func NewSingleConn(
+func newSingleConnInternal(
 	intf *net.Interface,
 	address string,
 	listenPacket func(network, address string) (net.PacketConn, error),

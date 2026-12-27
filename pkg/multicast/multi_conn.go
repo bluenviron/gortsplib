@@ -19,6 +19,19 @@ type multiConn struct {
 	writers []multiConnWriter
 }
 
+// NewMultiConn allocates a multi-interface multicast connection.
+// Returned connections do not expose a SyscallConn that can be used to tune write operations
+// (since there are several underlying connections for each conn).
+// Returned connections are not compatible with udpbufsize.SetWriteSize,
+// that is called internally and automatically during SetWriteBuffer.
+func NewMultiConn(
+	address string,
+	readOnly bool,
+	listenPacket func(network, address string) (net.PacketConn, error),
+) (Conn, error) {
+	return newMultiConnInternal(address, readOnly, listenPacket)
+}
+
 // Close implements Conn.
 func (c *multiConn) Close() error {
 	for _, writer := range c.writers {
@@ -100,7 +113,7 @@ func (c *multiConn) SetWriteBuffer(bytes int) error {
 	return nil
 }
 
-// SetReadDeadline implements Conn.
+// SyscallConn implements Conn.
 func (c *multiConn) SyscallConn() (syscall.RawConn, error) {
 	return c.conn.SyscallConn()
 }
