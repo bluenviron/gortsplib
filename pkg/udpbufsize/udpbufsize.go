@@ -34,6 +34,26 @@ func SetReadSizeRaw(rc syscall.RawConn, size int) error {
 
 // SetWriteSize sets the write buffer size of the UDP connection and checks that it was set correctly.
 func SetWriteSize(pc PacketConn, size int) error {
+	type writeSyscallConnsPriver interface {
+		WriteSyscallConns() ([]syscall.RawConn, error)
+	}
+
+	if multi, ok := pc.(writeSyscallConnsPriver); ok {
+		rawConns, err := multi.WriteSyscallConns()
+		if err != nil {
+			return err
+		}
+
+		for _, rawConn := range rawConns {
+			err = SetWriteSizeRaw(rawConn, size)
+			if err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}
+
 	rawConn, err := pc.SyscallConn()
 	if err != nil {
 		return err
