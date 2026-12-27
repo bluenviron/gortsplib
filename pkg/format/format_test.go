@@ -380,7 +380,8 @@ var casesFormat = []struct {
 				ChannelConfig:       1,
 				ChannelCount:        1, //nolint:staticcheck
 			},
-			SizeLength: 13,
+			SizeLength:   13,
+			RTPClockRate: 48000,
 		},
 		96,
 		"mpeg4-generic/48000/2",
