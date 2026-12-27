@@ -7,36 +7,40 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/multicast"
+	"github.com/bluenviron/gortsplib/v5/pkg/udpbufsize"
 )
 
 func TestWriteBuffer(t *testing.T) {
-	for _, mode := range []string{"single", "multi"} {
-		t.Run(mode, func(t *testing.T) {
-			var conn multicast.Conn
-			var err error
-			if mode == "single" {
-				interfaces, err2 := net.Interfaces()
-				require.NoError(t, err2)
-				var intf *net.Interface
-				for _, candidate := range interfaces {
-					if candidate.Flags&net.FlagMulticast != 0 {
-						intf = &candidate
-						break
-					}
-				}
-				if intf == nil {
-					t.Skip("no multicast-capable interfaces found")
-				}
-				conn, err = multicast.NewSingleConn(intf, "224.1.0.1:0", net.ListenPacket)
-			} else {
-				conn, err = multicast.NewMultiConn("224.1.0.1:0", false, net.ListenPacket)
+	t.Run("single", func(t *testing.T) {
+		interfaces, err := net.Interfaces()
+		require.NoError(t, err)
+		var intf *net.Interface
+		for _, candidate := range interfaces {
+			if candidate.Flags&net.FlagMulticast != 0 {
+				intf = &candidate
+				break
 			}
-			require.NoError(t, err)
-			defer conn.Close() //nolint:errcheck
+		}
+		if intf == nil {
+			t.Skip("no multicast-capable interfaces found")
+		}
 
-			require.NoError(t, conn.SetWriteBuffer(10000))
-			err = conn.SetWriteBuffer(-1)
-			require.ErrorContains(t, err, "unable to set UDP write buffer size")
-		})
-	}
+		conn, err := multicast.NewSingleConn(intf, "224.1.0.1:0", net.ListenPacket)
+		require.NoError(t, err)
+		defer conn.Close() //nolint:errcheck
+
+		require.NoError(t, udpbufsize.SetWriteSize(conn, 10000))
+		err = udpbufsize.SetWriteSize(conn, -1)
+		require.ErrorContains(t, err, "unable to set UDP write buffer size")
+	})
+
+	t.Run("multi", func(t *testing.T) {
+		conn, err := multicast.NewMultiConn("224.1.0.1:0", false, net.ListenPacket)
+		require.NoError(t, err)
+		defer conn.Close() //nolint:errcheck
+
+		require.NoError(t, conn.SetWriteBuffer(10000))
+		err = conn.SetWriteBuffer(-1)
+		require.ErrorContains(t, err, "unable to set UDP write buffer size")
+	})
 }

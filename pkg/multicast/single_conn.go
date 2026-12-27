@@ -4,14 +4,21 @@ import (
 	"net"
 	"syscall"
 	"time"
-
-	"github.com/bluenviron/gortsplib/v5/pkg/udpbufsize"
 )
 
 // singleConn is a multicast connection that works on a single interface.
 type singleConn struct {
 	conn *net.UDPConn
 	zone string
+}
+
+// NewSingleConn allocates a single-interface multicast connection.
+func NewSingleConn(
+	intf *net.Interface,
+	address string,
+	listenPacket func(network, address string) (net.PacketConn, error),
+) (Conn, error) {
+	return newSingleConnInternal(intf, address, listenPacket)
 }
 
 // Close implements Conn.
@@ -57,10 +64,10 @@ func (c *singleConn) SetReadBuffer(bytes int) error {
 
 // SetWriteBuffer implements Conn.
 func (c *singleConn) SetWriteBuffer(bytes int) error {
-	return udpbufsize.SetWriteSize(c.conn, bytes)
+	return c.conn.SetWriteBuffer(bytes)
 }
 
-// SetWriteDeadline implements Conn.
+// SyscallConn implements Conn.
 func (c *singleConn) SyscallConn() (syscall.RawConn, error) {
 	return c.conn.SyscallConn()
 }

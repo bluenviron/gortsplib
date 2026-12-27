@@ -144,8 +144,7 @@ func setMulticastOutput(sock int, ip net.IP, intf *net.Interface) error {
 	return syscall.SetsockoptInt(sock, syscall.IPPROTO_IPV6, syscall.IPV6_MULTICAST_HOPS, multicastTTL)
 }
 
-// NewSingleConn allocates a single-interface multicast connection.
-func NewSingleConn(
+func newSingleConnInternal(
 	intf *net.Interface,
 	address string,
 	_ func(network, address string) (net.PacketConn, error),

@@ -5,8 +5,7 @@ import (
 	"net"
 )
 
-// NewMultiConn allocates a multi-interface multicast connection.
-func NewMultiConn(
+func newMultiConnInternal(
 	address string,
 	readOnly bool,
 	_ func(network, address string) (net.PacketConn, error),
