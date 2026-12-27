@@ -4,8 +4,6 @@ import (
 	"net"
 	"syscall"
 	"time"
-
-	"github.com/bluenviron/gortsplib/v5/pkg/udpbufsize"
 )
 
 type multiConnWriter struct {
@@ -20,10 +18,6 @@ type multiConn struct {
 }
 
 // NewMultiConn allocates a multi-interface multicast connection.
-// Returned connections do not expose a SyscallConn that can be used to tune write operations
-// (since there are several underlying connections for each conn).
-// Returned connections are not compatible with udpbufsize.SetWriteSize,
-// that is called internally and automatically during SetWriteBuffer.
 func NewMultiConn(
 	address string,
 	readOnly bool,
@@ -105,7 +99,7 @@ func (c *multiConn) SetReadBuffer(bytes int) error {
 // SetWriteBuffer implements Conn.
 func (c *multiConn) SetWriteBuffer(bytes int) error {
 	for _, writer := range c.writers {
-		err := udpbufsize.SetWriteSize(writer.conn, bytes)
+		err := writer.conn.SetWriteBuffer(bytes)
 		if err != nil {
 			return err
 		}
@@ -116,4 +110,17 @@ func (c *multiConn) SetWriteBuffer(bytes int) error {
 // SyscallConn implements Conn.
 func (c *multiConn) SyscallConn() (syscall.RawConn, error) {
 	return c.conn.SyscallConn()
+}
+
+// WriteSyscallConns returns the raw connections for the send sockets.
+func (c *multiConn) WriteSyscallConns() ([]syscall.RawConn, error) {
+	conns := make([]syscall.RawConn, 0, len(c.writers))
+	for _, writer := range c.writers {
+		conn, err := writer.conn.SyscallConn()
+		if err != nil {
+			return nil, err
+		}
+		conns = append(conns, conn)
+	}
+	return conns, nil
 }

@@ -123,12 +123,7 @@ func (u *serverUDPListener) initialize() error {
 	}
 
 	if u.writeBufferSize != 0 {
-		var err error
-		if u.multicastEnable {
-			err = u.pc.SetWriteBuffer(u.writeBufferSize)
-		} else {
-			err = udpbufsize.SetWriteSize(u.pc, u.writeBufferSize)
-		}
+		err := udpbufsize.SetWriteSize(u.pc, u.writeBufferSize)
 		if err != nil {
 			u.pc.Close()
 			return err

@@ -27,7 +27,6 @@ type packetConn interface {
 	net.PacketConn
 	SyscallConn() (syscall.RawConn, error)
 	SetReadBuffer(bytes int) error
-	SetWriteBuffer(bytes int) error
 }
 
 type clientUDPListener struct {
