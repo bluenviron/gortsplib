@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -14,19 +15,13 @@ import (
 )
 
 type clientAddr struct {
-	ip   [net.IPv6len]byte // use a fixed-size array to enable the equality operator
+	ip   netip.Addr
 	port int
 }
 
-func (p *clientAddr) fill(ip net.IP, port int) {
+func (p *clientAddr) fill(ip netip.Addr, port int) {
+	p.ip = ip.Unmap()
 	p.port = port
-
-	if len(ip) == net.IPv4len {
-		copy(p.ip[0:], []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff}) // v4InV6Prefix
-		copy(p.ip[12:], ip)
-	} else {
-		copy(p.ip[:], ip)
-	}
 }
 
 var errClientAddrInUse = errors.New("client address already registered")
@@ -188,8 +183,10 @@ func (u *serverUDPListener) run() {
 			u.clientsMutex.RLock()
 			defer u.clientsMutex.RUnlock()
 
+			ip, _ := netip.AddrFromSlice(addr.IP)
 			var ca clientAddr
-			ca.fill(addr.IP, addr.Port)
+			ca.fill(ip, addr.Port)
+
 			cb, ok := u.clients[ca]
 			if ok {
 				if cb(buf[:n]) {
@@ -197,6 +194,8 @@ func (u *serverUDPListener) run() {
 				}
 				return
 			}
+
+			ca.ip = ca.ip.WithZone(addr.Zone)
 
 			for _, cb := range u.sharedClients[ca] {
 				// callbacks can modify and retain the payload, give each one its own copy
@@ -214,9 +213,9 @@ func (u *serverUDPListener) write(buf []byte, addr *net.UDPAddr) error {
 	return err
 }
 
-func (u *serverUDPListener) addClient(ip net.IP, port int) error {
+func (u *serverUDPListener) addClient(ip netip.Addr, port int) error {
 	var addr clientAddr
-	addr.fill(ip, port)
+	addr.fill(ip.WithZone(""), port)
 
 	u.clientsMutex.Lock()
 	defer u.clientsMutex.Unlock()
@@ -229,17 +228,17 @@ func (u *serverUDPListener) addClient(ip net.IP, port int) error {
 	return nil
 }
 
-func (u *serverUDPListener) activateClient(ip net.IP, port int, cb readFunc) {
+func (u *serverUDPListener) activateClient(ip netip.Addr, port int, cb readFunc) {
 	u.setClientReadFunc(ip, port, cb)
 }
 
-func (u *serverUDPListener) deactivateClient(ip net.IP, port int) {
+func (u *serverUDPListener) deactivateClient(ip netip.Addr, port int) {
 	u.setClientReadFunc(ip, port, ignoreUDPPacket)
 }
 
-func (u *serverUDPListener) setClientReadFunc(ip net.IP, port int, cb readFunc) {
+func (u *serverUDPListener) setClientReadFunc(ip netip.Addr, port int, cb readFunc) {
 	var addr clientAddr
-	addr.fill(ip, port)
+	addr.fill(ip.WithZone(""), port)
 
 	u.clientsMutex.Lock()
 	defer u.clientsMutex.Unlock()
@@ -247,9 +246,9 @@ func (u *serverUDPListener) setClientReadFunc(ip net.IP, port int, cb readFunc) 
 	u.clients[addr] = cb
 }
 
-func (u *serverUDPListener) removeClient(ip net.IP, port int) {
+func (u *serverUDPListener) removeClient(ip netip.Addr, port int) {
 	var addr clientAddr
-	addr.fill(ip, port)
+	addr.fill(ip.WithZone(""), port)
 
 	u.clientsMutex.Lock()
 	defer u.clientsMutex.Unlock()
@@ -258,9 +257,9 @@ func (u *serverUDPListener) removeClient(ip net.IP, port int) {
 }
 
 // activateSharedClient registers a callback for an address that can be used by several owners at once.
-func (u *serverUDPListener) activateSharedClient(ip net.IP, port int, owner any, cb readFunc) {
+func (u *serverUDPListener) activateSharedClient(ip netip.Addr, owner any, cb readFunc) {
 	var addr clientAddr
-	addr.fill(ip, port)
+	addr.fill(ip, u.port())
 
 	u.clientsMutex.Lock()
 	defer u.clientsMutex.Unlock()
@@ -273,9 +272,9 @@ func (u *serverUDPListener) activateSharedClient(ip net.IP, port int, owner any,
 	owners[owner] = cb
 }
 
-func (u *serverUDPListener) removeSharedClient(ip net.IP, port int, owner any) {
+func (u *serverUDPListener) removeSharedClient(ip netip.Addr, owner any) {
 	var addr clientAddr
-	addr.fill(ip, port)
+	addr.fill(ip, u.port())
 
 	u.clientsMutex.Lock()
 	defer u.clientsMutex.Unlock()

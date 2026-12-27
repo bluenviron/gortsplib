@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -22,7 +21,10 @@ const (
 	serverAuthRealm = "ipcam"
 )
 
-var errHTTPUpgraded = errors.New("upgraded to HTTP conn")
+var (
+	errHTTPUpgraded    = errors.New("upgraded to HTTP conn")
+	ipv6MulticastRange = netip.MustParsePrefix("ff15::/16")
+)
 
 func extractPort(address string) (int, error) {
 	_, tmp, err := net.SplitHostPort(address)
@@ -91,7 +93,7 @@ type Server struct {
 	// a port to send and receive RTCP packets with the UDP transport.
 	// If UDPRTPAddress and UDPRTCPAddress are filled, the server can support the UDP transport.
 	UDPRTCPAddress string
-	// a range of multicast IPs to use with the UDP-multicast transport.
+	// an IPv4 or IPv6 multicast CIDR to use with the UDP-multicast transport.
 	// If MulticastIPRange, MulticastRTPPort, MulticastRTCPPort are filled, the server
 	// can support the UDP-multicast transport.
 	MulticastIPRange string
@@ -174,8 +176,8 @@ type Server struct {
 	ctx             context.Context
 	ctxCancel       func()
 	wg              sync.WaitGroup
-	multicastNet    *net.IPNet
-	multicastNextIP net.IP
+	multicastNet    netip.Prefix
+	multicastLastIP netip.Addr
 	multicastInUse  map[ipPortPair]struct{}
 	tcpListener     *serverTCPListener
 	udpRTPListener  *serverUDPListener
@@ -255,6 +257,39 @@ func (s *Server) Start() error {
 		return fmt.Errorf("UDPRTPAddress and UDPRTCPAddress must be used together")
 	}
 
+	if (s.MulticastIPRange != "" || s.MulticastRTPPort != 0 || s.MulticastRTCPPort != 0) &&
+		(s.MulticastIPRange == "" || s.MulticastRTPPort == 0 || s.MulticastRTCPPort == 0) {
+		return fmt.Errorf("MulticastIPRange, MulticastRTPPort and MulticastRTCPPort must be used together")
+	}
+
+	if s.MulticastIPRange != "" {
+		err := validateMulticastPorts(s.MulticastRTPPort, s.MulticastRTCPPort)
+		if err != nil {
+			return err
+		}
+
+		prefix, err := netip.ParsePrefix(s.MulticastIPRange)
+		if err != nil {
+			return err
+		}
+
+		prefix = prefix.Masked()
+		ip := prefix.Addr()
+
+		if !ip.IsMulticast() || ip.Is4In6() || (ip.Is4() && prefix.Bits() < 4) ||
+			(ip.Is6() && prefix.Bits() < 8) {
+			return fmt.Errorf("MulticastIPRange must contain only multicast addresses")
+		}
+
+		if ip.Is6() && (prefix.Bits() < ipv6MulticastRange.Bits() || !ipv6MulticastRange.Contains(ip)) {
+			return fmt.Errorf("MulticastIPRange must be within %s for IPv6", ipv6MulticastRange)
+		}
+
+		s.multicastNet = prefix
+		s.multicastLastIP = ip
+		s.multicastInUse = make(map[ipPortPair]struct{})
+	}
+
 	s.ctx, s.ctxCancel = context.WithCancel(context.Background())
 	s.chListenError = make(chan error)
 
@@ -312,48 +347,6 @@ func (s *Server) Start() error {
 			s.udpRTPListener.close()
 			return err
 		}
-	}
-
-	if s.MulticastIPRange != "" && (s.MulticastRTPPort == 0 || s.MulticastRTCPPort == 0) ||
-		(s.MulticastRTPPort != 0 && (s.MulticastRTCPPort == 0 || s.MulticastIPRange == "")) ||
-		s.MulticastRTCPPort != 0 && (s.MulticastRTPPort == 0 || s.MulticastIPRange == "") {
-		s.ctxCancel()
-		if s.udpRTPListener != nil {
-			s.udpRTPListener.close()
-		}
-		if s.udpRTCPListener != nil {
-			s.udpRTCPListener.close()
-		}
-		return fmt.Errorf("MulticastIPRange, MulticastRTPPort and MulticastRTCPPort must be used together")
-	}
-
-	if s.MulticastIPRange != "" {
-		err := validateMulticastPorts(s.MulticastRTPPort, s.MulticastRTCPPort)
-		if err != nil {
-			s.ctxCancel()
-			if s.udpRTPListener != nil {
-				s.udpRTPListener.close()
-			}
-			if s.udpRTCPListener != nil {
-				s.udpRTCPListener.close()
-			}
-			return err
-		}
-
-		_, s.multicastNet, err = net.ParseCIDR(s.MulticastIPRange)
-		if err != nil {
-			s.ctxCancel()
-			if s.udpRTPListener != nil {
-				s.udpRTPListener.close()
-			}
-			if s.udpRTCPListener != nil {
-				s.udpRTCPListener.close()
-			}
-			return err
-		}
-
-		s.multicastNextIP = s.multicastNet.IP
-		s.multicastInUse = make(map[ipPortPair]struct{})
 	}
 
 	s.conns = make(map[*ServerConn]struct{})
@@ -560,27 +553,26 @@ func (s *Server) doAcquireMulticastIP(pair *ipPortPair) (net.IP, error) {
 		if _, inUse := s.multicastInUse[*pair]; inUse {
 			return nil, liberrors.ErrServerMulticastIPUnavailable("multicast IP and RTP port are already in use")
 		}
+
 		s.multicastInUse[*pair] = struct{}{}
 		return pair.ip.AsSlice(), nil
 	}
 
-	start := binary.BigEndian.Uint32(s.multicastNextIP)
-	mask := binary.BigEndian.Uint32(s.multicastNet.Mask)
-	ip32 := start
-	var candidate [net.IPv4len]byte
-
-	for {
-		ip32 = (ip32 & mask) | ((ip32 + 1) & ^mask)
-		binary.BigEndian.PutUint32(candidate[:], ip32)
-
-		candidatePair := ipPortPair{ip: netip.AddrFrom4(candidate), rtpPort: s.MulticastRTPPort}
-		if _, inUse := s.multicastInUse[candidatePair]; !inUse {
-			s.multicastNextIP = candidate[:]
-			s.multicastInUse[candidatePair] = struct{}{}
-			return s.multicastNextIP, nil
+	for ip := s.multicastLastIP; ; {
+		ip = ip.Next()
+		if !s.multicastNet.Contains(ip) {
+			ip = s.multicastNet.Addr()
 		}
 
-		if ip32 == start {
+		candidate := ipPortPair{ip: ip, rtpPort: s.MulticastRTPPort}
+
+		if _, inUse := s.multicastInUse[candidate]; !inUse {
+			s.multicastLastIP = ip
+			s.multicastInUse[candidate] = struct{}{}
+			return ip.AsSlice(), nil
+		}
+
+		if ip == s.multicastLastIP {
 			return nil, liberrors.ErrServerMulticastIPUnavailable("multicast IP range is exhausted")
 		}
 	}

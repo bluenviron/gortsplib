@@ -3,6 +3,7 @@ package gortsplib
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -43,7 +44,6 @@ func serverStreamExtractExistingSSRCs(medias map[*description.Media]*serverStrea
 }
 
 // StreamMediaMulticastParams specifies the multicast configuration for a media.
-// IP must be non-nil, RTPPort must be non-zero and even, and RTCPPort must be non-zero and equal to RTPPort + 1.
 type StreamMediaMulticastParams struct {
 	IP       net.IP
 	RTPPort  int
@@ -94,6 +94,17 @@ func (st *ServerStream) Initialize() error {
 			err := validateMulticastPorts(params.RTPPort, params.RTCPPort)
 			if err != nil {
 				return err
+			}
+
+			ip, _ := netip.AddrFromSlice(params.IP)
+			ip = ip.Unmap()
+
+			if !ip.IsMulticast() {
+				return fmt.Errorf("invalid multicast IP: %v", params.IP)
+			}
+
+			if ip.Is6() && !ipv6MulticastRange.Contains(ip) {
+				return fmt.Errorf("IPv6 multicast IP must be within %s: %v", ipv6MulticastRange, ip)
 			}
 		}
 
@@ -366,9 +377,8 @@ func (st *ServerStream) readerSetActive(ss *ServerSession) {
 
 	if ss.setuppedTransport.Protocol == ProtocolUDPMulticast {
 		for medi, sm := range ss.setuppedMedias {
-			streamMedia := st.medias[medi]
-			streamMedia.multicastWriter.rtcpl.activateSharedClient(
-				ss.author.ip(), streamMedia.multicastWriter.rtcpl.port(), ss, sm.readPacketRTCPUDPPlay)
+			rtcpListener := st.medias[medi].multicastWriter.rtcpl
+			rtcpListener.activateSharedClient(ss.author.ipAddr(), ss, sm.readPacketRTCPUDPPlay)
 		}
 	} else {
 		st.activeUnicastReaders[ss] = struct{}{}
@@ -389,8 +399,7 @@ func (st *ServerStream) readerSetInactive(ss *ServerSession) {
 func (st *ServerStream) readerSetInactiveUnsafe(ss *ServerSession) {
 	if ss.setuppedTransport.Protocol == ProtocolUDPMulticast {
 		for medi := range ss.setuppedMedias {
-			streamMedia := st.medias[medi]
-			streamMedia.multicastWriter.rtcpl.removeSharedClient(ss.author.ip(), streamMedia.multicastWriter.rtcpl.port(), ss)
+			st.medias[medi].multicastWriter.rtcpl.removeSharedClient(ss.author.ipAddr(), ss)
 		}
 	} else {
 		delete(st.activeUnicastReaders, ss)
@@ -398,13 +407,13 @@ func (st *ServerStream) readerSetInactiveUnsafe(ss *ServerSession) {
 }
 
 func (st *ServerStream) descForDescribe(
-	multicast bool,
+	multicastIP netip.Addr,
 	backChannels bool,
 ) (*description.Session, error) {
 	out := &description.Session{
-		Title:     st.Desc.Title,
-		Multicast: multicast,
-		FECGroups: st.Desc.FECGroups,
+		Title:       st.Desc.Title,
+		MulticastIP: multicastIP,
+		FECGroups:   st.Desc.FECGroups,
 	}
 
 	st.descMutex.RLock()
