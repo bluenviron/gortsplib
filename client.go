@@ -41,7 +41,8 @@ import (
 )
 
 const (
-	clientUserAgent = "gortsplib"
+	clientUserAgent    = "gortsplib"
+	clientMaxRedirects = 10
 )
 
 func generateLocalSSRCs(existing []uint32, formats []format.Format) (map[uint8]uint32, error) {
@@ -1565,56 +1566,66 @@ func (c *Client) doDescribe(u *base.URL) (*description.Session, *base.Response, 
 		return nil, nil, err
 	}
 
-	err = c.connOpen(u)
-	if err != nil {
-		return nil, nil, err
-	}
+	originalScheme, originalHost := c.Scheme, c.Host
+	var res *base.Response
 
-	header := base.Header{
-		"Accept": base.HeaderValue{"application/sdp"},
-	}
-
-	if c.RequestBackChannels {
-		header["Require"] = base.HeaderValue{"www.onvif.org/ver20/backchannel"}
-	}
-
-	res, err := c.do(&base.Request{
-		Method: base.Describe,
-		URL:    u,
-		Header: header,
-	}, false)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	if res.StatusCode != base.StatusOK {
-		// redirect
-		if res.StatusCode >= base.StatusMovedPermanently &&
-			res.StatusCode <= base.StatusUseProxy &&
-			len(res.Header["Location"]) == 1 {
-			c.reset()
-
-			var ru *base.URL
-			ru, err = base.ParseURL(res.Header["Location"][0])
-			if err != nil {
-				return nil, nil, err
-			}
-
-			if c.Scheme == schemeRTSPS && ru.Scheme != schemeRTSPS {
-				return nil, nil, fmt.Errorf("connection cannot be downgraded from RTSPS to RTSP")
-			}
-
-			if u.User != nil {
-				ru.User = u.User
-			}
-
-			c.Scheme = ru.Scheme
-			c.Host = ru.Host
-
-			return c.doDescribe(ru)
+	for redirects := 0; ; redirects++ {
+		err = c.connOpen(u)
+		if err != nil {
+			return nil, nil, err
 		}
 
-		return nil, res, liberrors.ErrClientBadStatusCode{Code: res.StatusCode, Message: res.StatusMessage}
+		header := base.Header{
+			"Accept": base.HeaderValue{"application/sdp"},
+		}
+
+		if c.RequestBackChannels {
+			header["Require"] = base.HeaderValue{"www.onvif.org/ver20/backchannel"}
+		}
+
+		res, err = c.do(&base.Request{
+			Method: base.Describe,
+			URL:    u,
+			Header: header,
+		}, false)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		if res.StatusCode == base.StatusOK {
+			break
+		}
+
+		if res.StatusCode < base.StatusMovedPermanently ||
+			res.StatusCode > base.StatusUseProxy ||
+			len(res.Header["Location"]) != 1 {
+			return nil, res, liberrors.ErrClientBadStatusCode{Code: res.StatusCode, Message: res.StatusMessage}
+		}
+
+		c.reset()
+
+		if redirects == clientMaxRedirects {
+			c.Scheme, c.Host = originalScheme, originalHost
+			return nil, res, fmt.Errorf("too many DESCRIBE redirects")
+		}
+
+		var ru *base.URL
+		ru, err = base.ParseURL(res.Header["Location"][0])
+		if err != nil {
+			return nil, nil, err
+		}
+
+		if c.Scheme == schemeRTSPS && ru.Scheme != schemeRTSPS {
+			return nil, nil, fmt.Errorf("connection cannot be downgraded from RTSPS to RTSP")
+		}
+
+		if u.User != nil {
+			ru.User = u.User
+		}
+
+		c.Scheme = ru.Scheme
+		c.Host = ru.Host
+		u = ru
 	}
 
 	ct, ok := res.Header["Content-Type"]
