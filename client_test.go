@@ -1212,6 +1212,99 @@ func TestClientDescribeCharset(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestClientDescribeRedirectLimit(t *testing.T) {
+	const maxRedirects = 10
+
+	for _, redirectCount := range []int{maxRedirects, maxRedirects + 1} {
+		t.Run(fmt.Sprintf("%d redirects", redirectCount), func(t *testing.T) {
+			startServer := func(handler *testServerHandler) string {
+				var addr string
+				s := gortsplib.Server{
+					RTSPAddress: "127.0.0.1:0",
+					Listen: func(network, address string) (net.Listener, error) {
+						l, err := net.Listen(network, address)
+						if err == nil {
+							addr = l.Addr().String()
+						}
+						return l, err
+					},
+					Handler: handler,
+				}
+				require.NoError(t, s.Start())
+				t.Cleanup(s.Close)
+				return addr
+			}
+
+			redirects := make(map[string]string, redirectCount-1)
+			for i := 1; i < redirectCount; i++ {
+				redirects["/"+strconv.Itoa(i)] = "/" + strconv.Itoa(i+1)
+			}
+
+			redirectAddr := startServer(&testServerHandler{
+				onDescribe: func(ctx *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
+					if next, ok := redirects[ctx.Request.URL.Path]; ok {
+						u := ctx.Request.URL.Clone()
+						u.Path = next
+						return &base.Response{
+							StatusCode: base.StatusMovedPermanently,
+							Header:     base.Header{"Location": base.HeaderValue{u.String()}},
+						}, nil, nil
+					}
+
+					if ctx.Request.URL.Path == "/0" {
+						return &base.Response{StatusCode: base.StatusNotFound}, nil, nil
+					}
+
+					return &base.Response{
+						StatusCode: base.StatusOK,
+						Body:       mediasToSDP([]*description.Media{testH264Media}),
+					}, nil, nil
+				},
+			})
+
+			var serveOriginal atomic.Bool
+			addr := startServer(&testServerHandler{
+				onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
+					if serveOriginal.Load() {
+						return &base.Response{
+							StatusCode: base.StatusOK,
+							Body:       mediasToSDP([]*description.Media{testH264Media}),
+						}, nil, nil
+					}
+
+					return &base.Response{
+						StatusCode: base.StatusMovedPermanently,
+						Header:     base.Header{"Location": base.HeaderValue{"rtsp://" + redirectAddr + "/1"}},
+					}, nil, nil
+				},
+			})
+
+			c := gortsplib.Client{Scheme: "rtsp", Host: addr}
+			require.NoError(t, c.Start())
+			defer c.Close()
+
+			u := mustParseURL("rtsp://" + addr + "/0")
+			desc, res, err := c.Describe(u)
+			if redirectCount == maxRedirects {
+				require.NoError(t, err)
+				require.Equal(t, base.StatusOK, res.StatusCode)
+				require.Equal(t, "/10/", desc.BaseURL.Path)
+			} else {
+				require.EqualError(t, err, "too many DESCRIBE redirects")
+				require.Nil(t, desc)
+				require.Equal(t, base.StatusMovedPermanently, res.StatusCode)
+				require.Equal(t, base.HeaderValue{"rtsp://" + redirectAddr + "/11"}, res.Header["Location"])
+
+				serveOriginal.Store(true)
+				desc, res, err = c.Describe(u)
+				require.NoError(t, err)
+				require.Equal(t, base.StatusOK, res.StatusCode)
+				require.Equal(t, "/0/", desc.BaseURL.Path)
+			}
+		})
+	}
+}
+
 func TestClientReplyToServerRequest(t *testing.T) {
 	for _, ca := range []string{"after response", "before response"} {
 		t.Run(ca, func(t *testing.T) {
