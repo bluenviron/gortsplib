@@ -798,9 +798,10 @@ func TestClientPlayAutomaticProtocol(t *testing.T) {
 	})
 
 	t.Run("switch after tcp response", func(t *testing.T) {
-		l, err := net.Listen("tcp", "localhost:8554")
+		l, err := net.Listen("tcp", "localhost:0")
 		require.NoError(t, err)
 		defer l.Close()
+		streamURL := "rtsp://" + l.Addr().String() + "/teststream"
 
 		serverDone := make(chan struct{})
 		defer func() { <-serverDone }()
@@ -840,7 +841,7 @@ func TestClientPlayAutomaticProtocol(t *testing.T) {
 					StatusCode: base.StatusOK,
 					Header: base.Header{
 						"Content-Type": base.HeaderValue{"application/sdp"},
-						"Content-Base": base.HeaderValue{"rtsp://localhost:8554/teststream/"},
+						"Content-Base": base.HeaderValue{streamURL + "/"},
 					},
 					Body: mediasToSDP(medias),
 				})
@@ -906,7 +907,7 @@ func TestClientPlayAutomaticProtocol(t *testing.T) {
 					StatusCode: base.StatusOK,
 					Header: base.Header{
 						"Content-Type": base.HeaderValue{"application/sdp"},
-						"Content-Base": base.HeaderValue{"rtsp://localhost:8554/teststream/"},
+						"Content-Base": base.HeaderValue{streamURL + "/"},
 					},
 					Body: mediasToSDP(medias),
 				})
@@ -952,15 +953,27 @@ func TestClientPlayAutomaticProtocol(t *testing.T) {
 
 		msgRecv := make(chan struct{})
 		packetRecv := make(chan struct{})
+		var udpListeners []net.PacketConn
+		var udpDeadlineErrors []error
 
 		c := gortsplib.Client{
+			ListenPacket: func(network, address string) (net.PacketConn, error) {
+				pc, err2 := net.ListenPacket(network, address)
+				if err2 == nil {
+					udpListeners = append(udpListeners, pc)
+				}
+				return pc, err2
+			},
 			OnTransportSwitch: func(err error) {
 				require.EqualError(t, err, "switching to TCP because server requested it")
+				for _, pc := range udpListeners {
+					udpDeadlineErrors = append(udpDeadlineErrors, pc.SetReadDeadline(time.Time{}))
+				}
 				close(msgRecv)
 			},
 		}
 
-		err = readAll(&c, "rtsp://localhost:8554/teststream",
+		err = readAll(&c, streamURL,
 			func(_ *description.Media, _ format.Format, _ *rtp.Packet) {
 				close(packetRecv)
 			})
@@ -969,6 +982,10 @@ func TestClientPlayAutomaticProtocol(t *testing.T) {
 
 		<-msgRecv
 		<-packetRecv
+		require.GreaterOrEqual(t, len(udpDeadlineErrors), 2)
+		for _, err := range udpDeadlineErrors {
+			require.ErrorIs(t, err, net.ErrClosed)
+		}
 	})
 
 	t.Run("switch after timeout", func(t *testing.T) {
@@ -3581,6 +3598,93 @@ func TestClientPlay(t *testing.T) {
 			require.Less(t, s.Session.BytesReceived, uint64(80))
 		})
 	}
+}
+
+func TestClientPlaySecureSetupRetryWithoutDescribe(t *testing.T) {
+	cert, err := tls.X509KeyPair(serverCert, serverKey)
+	require.NoError(t, err)
+
+	l, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+	require.NoError(t, err)
+
+	serverDone := make(chan struct{})
+	defer func() {
+		l.Close()
+		<-serverDone
+	}()
+
+	go func() {
+		defer close(serverDone)
+
+		for i, statuses := range [][]base.StatusCode{
+			{base.StatusOK},
+			{base.StatusServiceUnavailable, base.StatusOK},
+		} {
+			func() {
+				nconn, err2 := l.Accept()
+				require.NoError(t, err2)
+				defer nconn.Close()
+				co := conn.NewConn(bufio.NewReader(nconn), nconn)
+
+				req, err2 := co.ReadRequest()
+				require.NoError(t, err2)
+				require.Equal(t, base.Options, req.Method)
+				require.NoError(t, co.WriteResponse(&base.Response{StatusCode: base.StatusOK}))
+
+				protocol := headers.TransportProtocolTCP
+				if i == 0 {
+					protocol = headers.TransportProtocolUDP
+				}
+
+				for _, status := range statuses {
+					req, err2 = co.ReadRequest()
+					require.NoError(t, err2)
+					require.Equal(t, base.Setup, req.Method)
+
+					var th headers.Transport
+					require.NoError(t, th.Unmarshal(req.Header["Transport"]))
+					require.Equal(t, protocol, th.Protocol)
+					require.Equal(t, headers.TransportProfileSAVP, th.Profile)
+
+					res := &base.Response{StatusCode: status}
+					if status == base.StatusOK {
+						res.Header = base.Header{
+							"Transport": headers.Transport{
+								Protocol:       headers.TransportProtocolTCP,
+								Profile:        headers.TransportProfileSAVP,
+								InterleavedIDs: &[2]int{0, 1},
+							}.Marshal(),
+						}
+					}
+					require.NoError(t, co.WriteResponse(res))
+				}
+
+				if i == 0 {
+					req, err2 = co.ReadRequest()
+					require.NoError(t, err2)
+					require.Equal(t, base.Teardown, req.Method)
+				}
+			}()
+		}
+	}()
+
+	u := mustParseURL("rtsps://" + l.Addr().String() + "/stream")
+	c := gortsplib.Client{
+		Scheme:    u.Scheme,
+		Host:      u.Host,
+		TLSConfig: &tls.Config{InsecureSkipVerify: true},
+	}
+	require.NoError(t, c.Start())
+	defer c.Close()
+
+	media := *testH264Media
+	media.Profile = headers.TransportProfileSAVP
+	_, err = c.Setup(u, &media, 0, 0)
+	require.ErrorContains(t, err, "bad status code: 503")
+	require.Nil(t, c.Transport().Session)
+
+	_, err = c.Setup(u, &media, 0, 0)
+	require.EqualError(t, err, "server did not provide key-mgmt data in any supported way")
 }
 
 func TestClientPlaySRTPVariants(t *testing.T) {
