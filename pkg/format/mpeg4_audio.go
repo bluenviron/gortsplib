@@ -12,15 +12,28 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpmpeg4audio"
 )
 
+// AU header fields are read into uint64 values.
+const maxAUHeaderFieldLength = 64
+
 // MPEG4Audio is the RTP format for a MPEG-4 Audio codec.
 // Specification: RFC3640
 type MPEG4Audio struct {
 	// payload type of packets.
 	PayloadTyp uint8
 
-	ProfileLevelID   int
-	Config           *mpeg4audio.AudioSpecificConfig
-	SizeLength       int
+	// ProfileLevelID is non-negative when read from SDP and zero if omitted.
+	ProfileLevelID int
+
+	// Config is non-nil and has a positive sample rate when read from SDP.
+	// Its channel configuration can be zero when the layout is signaled by
+	// a Program Config Element.
+	Config *mpeg4audio.AudioSpecificConfig
+
+	// SizeLength is the AU size field width in bits, in [1, 64] when read from SDP.
+	SizeLength int
+
+	// IndexLength and IndexDeltaLength are the AU index field widths in bits,
+	// in [0, 64] when read from SDP. Zero means the field is absent.
 	IndexLength      int
 	IndexDeltaLength int
 }
@@ -62,21 +75,21 @@ func (f *MPEG4Audio) unmarshal(ctx *unmarshalContext) error {
 
 		case "sizelength":
 			n, err := strconv.ParseUint(val, 10, 31)
-			if err != nil || n > 100 {
+			if err != nil || n > maxAUHeaderFieldLength {
 				return fmt.Errorf("invalid AAC SizeLength: %v", val)
 			}
 			f.SizeLength = int(n)
 
 		case "indexlength":
 			n, err := strconv.ParseUint(val, 10, 31)
-			if err != nil || n > 100 {
+			if err != nil || n > maxAUHeaderFieldLength {
 				return fmt.Errorf("invalid AAC IndexLength: %v", val)
 			}
 			f.IndexLength = int(n)
 
 		case "indexdeltalength":
 			n, err := strconv.ParseUint(val, 10, 31)
-			if err != nil || n > 100 {
+			if err != nil || n > maxAUHeaderFieldLength {
 				return fmt.Errorf("invalid AAC IndexDeltaLength: %v", val)
 			}
 			f.IndexDeltaLength = int(n)

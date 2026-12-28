@@ -66,3 +66,15 @@ func TestMPEG4AudioLATMDecEncoder(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []byte{0x01, 0x02, 0x03, 0x04}, byts)
 }
+
+func TestMPEG4AudioLATMUnmarshalFlags(t *testing.T) {
+	f, err := unmarshalFormatWithAttributes("audio", "MP4A-LATM/90000/1", "")
+	require.NoError(t, err)
+	require.Equal(t, &format.MPEG4AudioLATM{PayloadTyp: 96, ProfileLevelID: 30, CPresent: true}, f)
+
+	_, err = unmarshalFormatWithAttributes("audio", "MP4A-LATM/24000/2", "cpresent=2; config=400026203fc0")
+	require.ErrorContains(t, err, "invalid cpresent")
+
+	_, err = unmarshalFormatWithAttributes("audio", "MP4A-LATM/90000/1", "SBR-enabled=2")
+	require.ErrorContains(t, err, "invalid SBR-enabled")
+}

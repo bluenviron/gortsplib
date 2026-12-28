@@ -19,11 +19,14 @@ import (
 type H265 struct {
 	PayloadTyp uint8
 
-	// these are either non-empty or nil.
+	// VPS, SPS and PPS are each non-empty when provided in SDP, or nil
+	// otherwise. Parameter sets may arrive in-band instead.
 	VPS []byte
 	SPS []byte
 	PPS []byte
 
+	// MaxDONDiff is in [0, 32767] when read from SDP and defaults to 0.
+	// CreateDecoder only supports 0.
 	MaxDONDiff int
 
 	mutex sync.RWMutex
@@ -79,7 +82,7 @@ func (f *H265) unmarshal(ctx *unmarshalContext) error {
 			}
 
 		case "sprop-max-don-diff":
-			tmp, err := strconv.ParseUint(val, 10, 31)
+			tmp, err := strconv.ParseUint(val, 10, 15)
 			if err != nil {
 				return fmt.Errorf("invalid sprop-max-don-diff (%v)", ctx.fmtp)
 			}

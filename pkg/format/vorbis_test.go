@@ -20,3 +20,11 @@ func TestVorbisAttributes(t *testing.T) {
 	require.Equal(t, 48000, format.ClockRate())
 	require.Equal(t, true, format.PTSEqualsDTS(&rtp.Packet{}))
 }
+
+func TestVorbisUnmarshalConfiguration(t *testing.T) {
+	_, err := unmarshalFormatWithAttributes("audio", "VORBIS/44100/2", "")
+	require.EqualError(t, err, "config is missing")
+
+	_, err = unmarshalFormatWithAttributes("audio", "VORBIS/44100/2", "configuration=")
+	require.ErrorContains(t, err, "invalid config")
+}

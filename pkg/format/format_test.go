@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
+	"github.com/pion/sdp/v3"
 	"github.com/stretchr/testify/require"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
@@ -1295,6 +1296,20 @@ var casesFormat = []struct {
 			"streamtype":       "5",
 		},
 	},
+}
+
+func unmarshalFormatWithAttributes(media, rtpmap, fmtp string) (format.Format, error) {
+	md := &sdp.MediaDescription{
+		MediaName: sdp.MediaName{Media: media},
+		Attributes: []sdp.Attribute{{
+			Key:   "rtpmap",
+			Value: "96 " + rtpmap,
+		}},
+	}
+	if fmtp != "" {
+		md.Attributes = append(md.Attributes, sdp.Attribute{Key: "fmtp", Value: "96 " + fmtp})
+	}
+	return format.Unmarshal(md, "96")
 }
 
 func TestUnmarshal(t *testing.T) {

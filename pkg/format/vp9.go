@@ -13,9 +13,12 @@ import (
 // Specification: RFC9628
 type VP9 struct {
 	PayloadTyp uint8
-	MaxFR      *int
-	MaxFS      *int
-	ProfileID  *int
+
+	// MaxFR, MaxFS and ProfileID are optional SDP parameters. Each is nil
+	// if omitted; otherwise its value is non-negative.
+	MaxFR     *int
+	MaxFS     *int
+	ProfileID *int
 }
 
 func (f *VP9) unmarshal(ctx *unmarshalContext) error {

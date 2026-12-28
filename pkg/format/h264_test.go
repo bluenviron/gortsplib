@@ -64,6 +64,28 @@ func TestH264DecEncoder(t *testing.T) {
 	require.Equal(t, [][]byte{{0x01, 0x02, 0x03, 0x04}}, byts)
 }
 
+func TestH264UnmarshalPacketizationMode(t *testing.T) {
+	f, err := unmarshalFormatWithAttributes("video", "H264/90000", "")
+	require.NoError(t, err)
+	require.Equal(t, &format.H264{PayloadTyp: 96}, f)
+
+	f, err = unmarshalFormatWithAttributes("video", "H264/90000", "packetization-mode=2; sprop-interleaving-depth=1")
+	require.NoError(t, err)
+	require.Equal(t, 2, f.(*format.H264).PacketizationMode)
+
+	_, err = unmarshalFormatWithAttributes("video", "H264/90000", "packetization-mode=3")
+	require.ErrorContains(t, err, "invalid packetization-mode")
+
+	f, err = unmarshalFormatWithAttributes("video", "H264/80000", "packetization-mode=3")
+	require.NoError(t, err)
+	require.Equal(t, &format.Generic{
+		PayloadTyp: 96,
+		RTPMa:      "H264/80000",
+		FMT:        map[string]string{"packetization-mode": "3"},
+		ClockRat:   80000,
+	}, f)
+}
+
 func FuzzH264PTSEqualsDTS(f *testing.F) {
 	f.Fuzz(func(_ *testing.T, b []byte) {
 		(&format.H264{}).PTSEqualsDTS(&rtp.Packet{Payload: b})

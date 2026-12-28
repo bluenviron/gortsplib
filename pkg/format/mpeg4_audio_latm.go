@@ -47,11 +47,23 @@ type MPEG4AudioLATM struct {
 	// payload type of packets.
 	PayloadTyp uint8
 
-	ProfileLevelID  int
-	Bitrate         *int
-	CPresent        bool
+	// ProfileLevelID is non-negative when read from SDP and defaults to 30.
+	ProfileLevelID int
+
+	// Bitrate is nil if omitted from SDP, otherwise non-negative.
+	Bitrate *int
+
+	// CPresent indicates in-band configuration and defaults to true in SDP.
+	CPresent bool
+
+	// StreamMuxConfig is nil for in-band configuration (CPresent is true).
+	// Otherwise SDP provides a parsed configuration with at least one program
+	// and layer, and a non-nil AudioSpecificConfig in the first layer. Later
+	// layers may reuse a previous configuration and have a nil AudioSpecificConfig.
 	StreamMuxConfig *mpeg4audio.StreamMuxConfig
-	SBREnabled      *bool
+
+	// SBREnabled is nil if the optional SBR-enabled parameter is omitted from SDP.
+	SBREnabled *bool
 }
 
 func (f *MPEG4AudioLATM) unmarshal(ctx *unmarshalContext) error {
@@ -80,6 +92,9 @@ func (f *MPEG4AudioLATM) unmarshal(ctx *unmarshalContext) error {
 			f.Bitrate = new(int(tmp))
 
 		case "cpresent":
+			if val != "0" && val != "1" {
+				return fmt.Errorf("invalid cpresent: %v", val)
+			}
 			f.CPresent = (val == "1")
 
 		case "config":
@@ -95,6 +110,9 @@ func (f *MPEG4AudioLATM) unmarshal(ctx *unmarshalContext) error {
 			}
 
 		case "sbr-enabled":
+			if val != "0" && val != "1" {
+				return fmt.Errorf("invalid SBR-enabled: %v", val)
+			}
 			f.SBREnabled = new((val == "1"))
 		}
 	}

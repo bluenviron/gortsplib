@@ -13,8 +13,11 @@ import (
 // Specification: RFC7741
 type VP8 struct {
 	PayloadTyp uint8
-	MaxFR      *int
-	MaxFS      *int
+
+	// MaxFR and MaxFS are optional SDP limits. Each is nil if omitted;
+	// otherwise its value is non-negative.
+	MaxFR *int
+	MaxFS *int
 }
 
 func (f *VP8) unmarshal(ctx *unmarshalContext) error {

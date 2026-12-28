@@ -13,8 +13,13 @@ import (
 // AC3 is the RTP format for the AC-3 codec.
 // Specification: RFC4184
 type AC3 struct {
-	PayloadTyp   uint8
-	SampleRate   int
+	PayloadTyp uint8
+
+	// SampleRate is positive when read from SDP.
+	SampleRate int
+
+	// ChannelCount is the maximum number of encoded channels. It is positive
+	// when read from SDP and defaults to 6 if omitted.
 	ChannelCount int
 }
 

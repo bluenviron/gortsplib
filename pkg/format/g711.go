@@ -13,8 +13,14 @@ import (
 // G711 is the RTP format for the G711 codec, encoded with mu-law or A-law.
 // Specification: RFC3551
 type G711 struct {
-	PayloadTyp   uint8
-	MULaw        bool
+	PayloadTyp uint8
+
+	// MULaw is true for PCMU and false for PCMA.
+	MULaw bool
+
+	// SampleRate and ChannelCount are positive when read from SDP. Static
+	// payload types use 8000 Hz and one channel; for dynamic payload types,
+	// an omitted channel count defaults to one.
 	SampleRate   int
 	ChannelCount int
 }

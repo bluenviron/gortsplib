@@ -73,6 +73,19 @@ func TestH265DecEncoder(t *testing.T) {
 	require.Equal(t, [][]byte{{0x01, 0x02, 0x03, 0x04}}, byts)
 }
 
+func TestH265UnmarshalMaxDONDiff(t *testing.T) {
+	f, err := unmarshalFormatWithAttributes("video", "H265/90000", "")
+	require.NoError(t, err)
+	require.Equal(t, &format.H265{PayloadTyp: 96}, f)
+
+	f, err = unmarshalFormatWithAttributes("video", "H265/90000", "sprop-max-don-diff=32767")
+	require.NoError(t, err)
+	require.Equal(t, 32767, f.(*format.H265).MaxDONDiff)
+
+	_, err = unmarshalFormatWithAttributes("video", "H265/90000", "sprop-max-don-diff=32768")
+	require.ErrorContains(t, err, "invalid sprop-max-don-diff")
+}
+
 func FuzzH265PTSEqualsDTS(f *testing.F) {
 	f.Fuzz(func(_ *testing.T, b []byte) {
 		(&format.H265{}).PTSEqualsDTS(&rtp.Packet{Payload: b})

@@ -21,10 +21,13 @@ import (
 type H264 struct {
 	PayloadTyp uint8
 
-	// these are either non-empty or nil.
+	// SPS and PPS are both non-empty when read from SDP, or both nil if
+	// no pair was provided. Parameter sets may arrive in-band instead.
 	SPS []byte
 	PPS []byte
 
+	// PacketizationMode is in [0, 2] when read from SDP and defaults to 0.
+	// CreateDecoder supports modes 0 and 1.
 	PacketizationMode int
 
 	mutex sync.RWMutex
@@ -63,8 +66,8 @@ func (f *H264) unmarshal(ctx *unmarshalContext) error {
 			}
 
 		case "packetization-mode":
-			tmp, err := strconv.ParseUint(val, 10, 31)
-			if err != nil {
+			tmp, err := strconv.ParseUint(val, 10, 2)
+			if err != nil || tmp > 2 {
 				return fmt.Errorf("invalid packetization-mode (%v)", val)
 			}
 

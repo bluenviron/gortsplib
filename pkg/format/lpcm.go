@@ -14,8 +14,14 @@ import (
 // Specification: RFC3190
 // Specification: RFC3551
 type LPCM struct {
-	PayloadTyp   uint8
-	BitDepth     int
+	PayloadTyp uint8
+
+	// BitDepth is 8, 16 or 24 when read from SDP.
+	BitDepth int
+
+	// SampleRate and ChannelCount are positive when read from SDP. Static
+	// payload types use 44100 Hz and two channels (type 10) or one (type 11).
+	// For dynamic payload types, an omitted channel count defaults to one.
 	SampleRate   int
 	ChannelCount int
 }
