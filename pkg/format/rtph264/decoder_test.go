@@ -708,8 +708,8 @@ func TestDecodeTrailingSEI(t *testing.T) {
 				{Header: rtp.Header{Marker: true, Timestamp: 200}, Payload: sei},
 				{Header: rtp.Header{Marker: true, Timestamp: 200}, Payload: sei},
 			},
-			outcomes: [][][]byte{{picture}, {sei}, {sei}},
-			waiting:  []bool{false, false, false},
+			outcomes: [][][]byte{{picture}, nil, nil},
+			waiting:  []bool{false, true, true},
 		},
 		{
 			name: "no previous picture",
@@ -717,8 +717,8 @@ func TestDecodeTrailingSEI(t *testing.T) {
 				{Header: rtp.Header{Marker: true, Timestamp: 100}, Payload: sei},
 				{Header: rtp.Header{Marker: true, Timestamp: 100}, Payload: sei},
 			},
-			outcomes: [][][]byte{{sei}, {sei}},
-			waiting:  []bool{false, false},
+			outcomes: [][][]byte{nil, nil},
+			waiting:  []bool{true, true},
 		},
 		{
 			name: "SEI before first picture at same timestamp",
@@ -727,8 +727,27 @@ func TestDecodeTrailingSEI(t *testing.T) {
 				{Header: rtp.Header{Marker: true, Timestamp: 100}, Payload: picture},
 				{Header: rtp.Header{Marker: true, Timestamp: 100}, Payload: sei},
 			},
-			outcomes: [][][]byte{{sei}, {picture}, nil},
-			waiting:  []bool{false, false, true},
+			outcomes: [][][]byte{nil, {sei, picture}, nil},
+			waiting:  []bool{true, false, true},
+		},
+		{
+			name: "leading SEI without picture",
+			packets: []*rtp.Packet{
+				{Header: rtp.Header{Marker: true, Timestamp: 100}, Payload: sei},
+				{Header: rtp.Header{Marker: true, Timestamp: 200}, Payload: picture},
+			},
+			outcomes: [][][]byte{nil, {picture}},
+			waiting:  []bool{true, false},
+		},
+		{
+			name: "trailing filler data",
+			packets: []*rtp.Packet{
+				{Header: rtp.Header{Marker: true, Timestamp: 100}, Payload: picture},
+				{Header: rtp.Header{Marker: true, Timestamp: 100}, Payload: []byte{0x0C, 0xFF, 0x80}},
+				{Header: rtp.Header{Marker: true, Timestamp: 200}, Payload: nonIDR},
+			},
+			outcomes: [][][]byte{{picture}, nil, {nonIDR}},
+			waiting:  []bool{false, true, false},
 		},
 		{
 			name: "non-SEI AU precedes SEI",
@@ -770,8 +789,8 @@ func TestDecodeTrailingSEI(t *testing.T) {
 				{Header: rtp.Header{Marker: true, Timestamp: 300}, Payload: nonIDR},
 				{Header: rtp.Header{Marker: true, Timestamp: 300}, Payload: sei},
 			},
-			outcomes: [][][]byte{{picture}, nil, nil, {nonIDR, sei}, {nonIDR}, nil},
-			waiting:  []bool{false, true, true, false, false, true},
+			outcomes: [][][]byte{{picture}, nil, {nonIDR}, nil, {nonIDR}, nil},
+			waiting:  []bool{false, true, false, true, false, true},
 		},
 		{
 			name: "timestamp boundary",
