@@ -102,9 +102,6 @@ type SessionStats struct {
 	// mean jitter of inbound RTP packets, in microseconds, across receiving formats.
 	// Nil when no format has received RTP packets or a receiving format has an unknown clock rate.
 	InboundRTPPacketsJitterUs *float64
-	// Deprecated: use InboundRTPPacketsJitterUs. This averages RTP clock ticks
-	// across formats and is not meaningful when their clock rates differ.
-	InboundRTPPacketsJitter float64
 	// inbound RTCP packets correctly received and processed
 	InboundRTCPPackets uint64
 	// inbound RTCP packets that could not be processed
@@ -122,6 +119,9 @@ type SessionStats struct {
 	// media statistics
 	Medias map[*description.Media]SessionStatsMedia
 
+	// Deprecated: use InboundRTPPacketsJitterUs. This averages RTP clock ticks
+	// across formats and is not meaningful when their clock rates differ.
+	InboundRTPPacketsJitter float64
 	// Deprecated: use InboundBytes.
 	BytesReceived uint64
 	// Deprecated: use OutboundBytes.
@@ -206,7 +206,6 @@ func sessionStatsFromMedias(mediaStats map[*description.Media]SessionStatsMedia)
 		InboundRTPPackets:              inboundRTPPackets,
 		InboundRTPPacketsLost:          inboundRTPPacketsLost,
 		InboundRTPPacketsInError:       inboundRTPPacketsInError,
-		InboundRTPPacketsJitter:        inboundRTPPacketsJitter,
 		InboundRTPPacketsJitterUs:      jitterUs,
 		InboundRTCPPackets:             inboundRTCPPackets,
 		InboundRTCPPacketsInError:      inboundRTCPPacketsInError,
@@ -216,16 +215,17 @@ func sessionStatsFromMedias(mediaStats map[*description.Media]SessionStatsMedia)
 		OutboundRTCPPackets:            outboundRTCPPackets,
 		Medias:                         mediaStats,
 		// deprecated
-		BytesReceived:          inboundBytes,
-		BytesSent:              outboundBytes,
-		RTPPacketsReceived:     inboundRTPPackets,
-		RTPPacketsSent:         outboundRTPPackets,
-		RTPPacketsReportedLost: outboundRTPPacketsReportedLost,
-		RTPPacketsLost:         inboundRTPPacketsLost,
-		RTPPacketsInError:      inboundRTPPacketsInError,
-		RTPPacketsJitter:       inboundRTPPacketsJitter,
-		RTCPPacketsReceived:    inboundRTCPPackets,
-		RTCPPacketsSent:        outboundRTCPPackets,
-		RTCPPacketsInError:     inboundRTCPPacketsInError,
+		InboundRTPPacketsJitter: inboundRTPPacketsJitter,
+		BytesReceived:           inboundBytes,
+		BytesSent:               outboundBytes,
+		RTPPacketsReceived:      inboundRTPPackets,
+		RTPPacketsSent:          outboundRTPPackets,
+		RTPPacketsReportedLost:  outboundRTPPacketsReportedLost,
+		RTPPacketsLost:          inboundRTPPacketsLost,
+		RTPPacketsInError:       inboundRTPPacketsInError,
+		RTPPacketsJitter:        inboundRTPPacketsJitter,
+		RTCPPacketsReceived:     inboundRTCPPackets,
+		RTCPPacketsSent:         outboundRTCPPackets,
+		RTCPPacketsInError:      inboundRTCPPacketsInError,
 	}
 }
