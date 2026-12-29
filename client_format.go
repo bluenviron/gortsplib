@@ -38,8 +38,8 @@ func (cf *clientFormat) initialize() {
 	if cf.cm.c.state == clientStatePreRecord || cf.cm.media.IsBackChannel {
 		cf.rtpSender = &rtpsender.Sender{
 			ClockRate: cf.format.ClockRate(),
-			Period:    cf.cm.c.senderReportPeriod,
-			TimeNow:   cf.cm.c.timeNow,
+			Period:    cf.cm.c.SenderReportPeriod,
+			TimeNow:   cf.cm.c.TimeNow,
 			WritePacketRTCP: func(pkt rtcp.Packet) {
 				if !cf.cm.c.DisableRTCPSenderReports {
 					cf.cm.c.WritePacketRTCP(cf.cm.media, pkt) //nolint:errcheck
@@ -52,8 +52,8 @@ func (cf *clientFormat) initialize() {
 			ClockRate:            cf.format.ClockRate(),
 			LocalSSRC:            cf.localSSRC,
 			UnrealiableTransport: (cf.cm.udpRTPListener != nil),
-			Period:               cf.cm.c.receiverReportPeriod,
-			TimeNow:              cf.cm.c.timeNow,
+			Period:               cf.cm.c.ReceiverReportPeriod,
+			TimeNow:              cf.cm.c.TimeNow,
 			WritePacketRTCP: func(pkt rtcp.Packet) {
 				if cf.cm.udpRTPListener != nil && cf.cm.udpRTCPListener.writeAddr != nil {
 					cf.cm.c.WritePacketRTCP(cf.cm.media, pkt) //nolint:errcheck
@@ -282,7 +282,7 @@ func (cf *clientFormat) writePacketRTP(pkt *rtp.Packet, ntp time.Time) error {
 	var encr []byte
 	if cf.cm.srtpOutCtx != nil {
 		encr = make([]byte, cf.cm.c.MaxPacketSize)
-		encr, err = cf.cm.srtpOutCtx.encryptRTP(encr, plain, &pkt.Header)
+		encr, err = cf.cm.srtpOutCtx.EncryptRTP(encr, plain, &pkt.Header)
 		if err != nil {
 			return err
 		}

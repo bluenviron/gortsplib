@@ -26,6 +26,16 @@ var casesAuthorization = []struct {
 		},
 	},
 	{
+		"basic with colons in password",
+		base.HeaderValue{"Basic bXl1c2VyOm15OnBhOnNz"},
+		base.HeaderValue{"Basic bXl1c2VyOm15OnBhOnNz"},
+		headers.Authorization{
+			Method:    headers.AuthMethodBasic,
+			Username:  "myuser",
+			BasicPass: "my:pa:ss",
+		},
+	},
+	{
 		"digest with qop",
 		base.HeaderValue{`Digest username="Mufasa", realm="http-auth@example.org", ` +
 			`nonce="7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v", uri="/dir/index.html", ` +

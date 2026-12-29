@@ -54,7 +54,7 @@ func (r *clientReader) runInner() error {
 			return err
 		}
 
-		now := r.c.timeNow()
+		now := r.c.TimeNow()
 		r.c.tcpLastInboundTime.Store(now.Unix())
 
 		switch what := what.(type) {

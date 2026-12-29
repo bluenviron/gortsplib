@@ -203,3 +203,59 @@ func TestMediaURLError(t *testing.T) {
 	_, err := media.URL(nil)
 	require.EqualError(t, err, "Content-Base header not provided")
 }
+
+func TestMediaURLInvalidRelativeControl(t *testing.T) {
+	for _, ca := range []struct {
+		name    string
+		control string
+	}{
+		{"fragment", "#x"},
+		{"invalid escape", "%zz"},
+		{"control character", "a\x01b"},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			media := &description.Media{
+				Type:    "video",
+				Formats: []format.Format{&format.H264{}},
+				Control: ca.control,
+			}
+			ur, err := media.URL(mustParseURL("rtsp://myuser:mypass@192.168.1.99:554/path"))
+			require.Error(t, err)
+			require.Nil(t, ur)
+		})
+	}
+}
+
+func TestMediaLanguage(t *testing.T) {
+	sd, err := sdpunmarshaler.Unmarshal([]byte("v=0\r\n" +
+		"s= \r\n" +
+		"m=audio 0 RTP/AVP 97\r\n" +
+		"a=lang:it\r\n" +
+		"a=rtpmap:97 opus/48000/2\r\n"))
+	require.NoError(t, err)
+
+	var media description.Media
+	err = media.Unmarshal(sd.MediaDescriptions[0])
+	require.NoError(t, err)
+	require.Equal(t, "it", media.Language)
+
+	md, err := media.Marshal()
+	require.NoError(t, err)
+
+	var found bool
+	for _, attr := range md.Attributes {
+		if attr.Key == "lang" {
+			found = true
+			require.Equal(t, "it", attr.Value)
+		}
+	}
+	require.True(t, found)
+
+	// language is omitted when empty
+	media.Language = ""
+	md, err = media.Marshal()
+	require.NoError(t, err)
+	for _, attr := range md.Attributes {
+		require.NotEqual(t, "lang", attr.Key)
+	}
+}

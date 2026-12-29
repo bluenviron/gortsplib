@@ -80,6 +80,52 @@ func TestDecodeErrorTUSize(t *testing.T) {
 	require.EqualError(t, err, "temporal unit size (3145800) is too big, maximum is 3145728")
 }
 
+func TestDecodeErrorTUSizeDiscardsBufferedOBUs(t *testing.T) {
+	var d rtpav1.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{Timestamp: 1},
+		Payload: []byte{0x00, 0x01, 0xa1},
+	})
+	require.ErrorIs(t, err, rtpav1.ErrMorePacketsNeeded)
+
+	seq := uint16(1)
+
+	for i := 0; ; i++ {
+		header := byte(0b11000000)
+		if i == 0 {
+			header = 0b01000000
+		}
+
+		fragmentLenLEB := av1.LEB128(1400)
+		buf := make([]byte, fragmentLenLEB.MarshalSize())
+		fragmentLenLEB.MarshalTo(buf)
+
+		payload := append([]byte{header}, buf...)
+		payload = append(payload, bytes.Repeat([]byte{1}, 1400)...)
+
+		_, err = d.Decode(&rtp.Packet{
+			Header:  rtp.Header{SequenceNumber: seq, Timestamp: 1},
+			Payload: payload,
+		})
+		seq++
+
+		if !errors.Is(err, rtpav1.ErrMorePacketsNeeded) {
+			require.ErrorContains(t, err, "is too big")
+			break
+		}
+	}
+
+	obus, err := d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: seq, Timestamp: 1, Marker: true},
+		Payload: []byte{0x00, 0x01, 0xb2},
+	})
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{{0xb2}}, obus)
+}
+
 func TestDecodeErrorOBUCount(t *testing.T) {
 	var d rtpav1.Decoder
 	err := d.Init()
@@ -435,4 +481,30 @@ func FuzzDecoder(f *testing.F) {
 			e.Encode(tu) //nolint:errcheck
 		}
 	})
+}
+
+func TestDecodeReplacementStartDiscardsPreviousFragments(t *testing.T) {
+	d := &rtpav1.Decoder{}
+	err := d.Init()
+	require.NoError(t, err)
+
+	for i, payload := range [][]byte{
+		{0x50, 0xAA},
+		{0x50, 0xBB},
+	} {
+		var tu [][]byte
+		tu, err = d.Decode(&rtp.Packet{
+			Header:  rtp.Header{SequenceNumber: uint16(i)},
+			Payload: payload,
+		})
+		require.Nil(t, tu)
+		require.ErrorIs(t, err, rtpav1.ErrMorePacketsNeeded)
+	}
+
+	tu, err := d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 2, Marker: true},
+		Payload: []byte{0x90, 0xCC},
+	})
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{{0xBB, 0xCC}}, tu)
 }

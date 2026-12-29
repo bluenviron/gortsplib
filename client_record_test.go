@@ -1,4 +1,4 @@
-package gortsplib
+package gortsplib_test //nolint:revive
 
 import (
 	"bufio"
@@ -16,6 +16,8 @@ import (
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bluenviron/gortsplib/v5"
+	"github.com/bluenviron/gortsplib/v5/internal/srtpcontext"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/conn"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
@@ -70,7 +72,12 @@ var testRTCPPacket = rtcp.SourceDescription{
 
 var testRTCPPacketMarshaled = mustMarshalPacketRTCP(&testRTCPPacket)
 
-func record(c *Client, ur string, medias []*description.Media, cb func(*description.Media, rtcp.Packet)) error {
+func record(
+	c *gortsplib.Client,
+	ur string,
+	medias []*description.Media,
+	cb func(*description.Media, rtcp.Packet),
+) error {
 	u, err := base.ParseURL(ur)
 	if err != nil {
 		return err
@@ -248,13 +255,13 @@ func setupTLSTestServer(t *testing.T) (net.Listener, chan struct{}) {
 }
 
 // createTLSClientWithProtocol creates a configured RTSP client for RTSPS testing
-func createTLSClientWithProtocol(addr string, protocol Protocol) *Client {
+func createTLSClientWithProtocol(addr string, protocol gortsplib.Protocol) *gortsplib.Client {
 	u, err := base.ParseURL("rtsps://" + addr + "/teststream")
 	if err != nil {
 		panic(err) // This should never happen in tests
 	}
 
-	c := &Client{
+	c := &gortsplib.Client{
 		Scheme:    u.Scheme,
 		Host:      u.Host,
 		TLSConfig: &tls.Config{InsecureSkipVerify: true},
@@ -265,7 +272,7 @@ func createTLSClientWithProtocol(addr string, protocol Protocol) *Client {
 }
 
 // testRTSPAnnounceWithProtocol is a helper function that tests RTSP announce with a specific protocol and media
-func testRTSPAnnounceWithProtocol(t *testing.T, protocol Protocol, mediaFactory func() *description.Media) {
+func testRTSPAnnounceWithProtocol(t *testing.T, protocol gortsplib.Protocol, mediaFactory func() *description.Media) {
 	t.Helper()
 
 	l, err := net.Listen("tcp", "localhost:0")
@@ -291,7 +298,7 @@ func testRTSPAnnounceWithProtocol(t *testing.T, protocol Protocol, mediaFactory 
 	u, err := base.ParseURL("rtsp://" + l.Addr().String() + "/teststream")
 	require.NoError(t, err)
 
-	c := Client{
+	c := gortsplib.Client{
 		Scheme: u.Scheme,
 		Host:   u.Host,
 	}
@@ -338,7 +345,7 @@ func TestClientAnnounceSecureProfileValidation(t *testing.T) {
 		media := createSecureMedia()
 		desc := &description.Session{Medias: []*description.Media{media}}
 
-		c := createTLSClientWithProtocol(l.Addr().String(), ProtocolTCP)
+		c := createTLSClientWithProtocol(l.Addr().String(), gortsplib.ProtocolTCP)
 		err := c.Start()
 		require.NoError(t, err)
 		defer c.Close()
@@ -359,7 +366,7 @@ func TestClientAnnounceSecureProfileValidation(t *testing.T) {
 		media := createNonSecureMedia()
 		desc := &description.Session{Medias: []*description.Media{media}}
 
-		c := createTLSClientWithProtocol(l.Addr().String(), ProtocolTCP)
+		c := createTLSClientWithProtocol(l.Addr().String(), gortsplib.ProtocolTCP)
 		err := c.Start()
 		require.NoError(t, err)
 		defer c.Close()
@@ -380,7 +387,7 @@ func TestClientAnnounceSecureProfileValidation(t *testing.T) {
 		media := createSecureMedia()
 		desc := &description.Session{Medias: []*description.Media{media}}
 
-		c := createTLSClientWithProtocol(l.Addr().String(), ProtocolUDP)
+		c := createTLSClientWithProtocol(l.Addr().String(), gortsplib.ProtocolUDP)
 		err := c.Start()
 		require.NoError(t, err)
 		defer c.Close()
@@ -394,12 +401,12 @@ func TestClientAnnounceSecureProfileValidation(t *testing.T) {
 
 	t.Run("TCP+RTSP with any profile - secure=false", func(t *testing.T) {
 		// Create a media with regular profile (RTP/AVP - not secure)
-		testRTSPAnnounceWithProtocol(t, ProtocolTCP, createNonSecureMedia)
+		testRTSPAnnounceWithProtocol(t, gortsplib.ProtocolTCP, createNonSecureMedia)
 	})
 
 	t.Run("UDP+RTSP with any profile - secure=false", func(t *testing.T) {
 		// Create a media with secure profile (just to show it doesn't matter for UDP+RTSP)
-		testRTSPAnnounceWithProtocol(t, ProtocolUDP, createSecureMedia)
+		testRTSPAnnounceWithProtocol(t, gortsplib.ProtocolUDP, createSecureMedia)
 	})
 
 	t.Run("TCP+RTSPS with mixed profiles - secure=true if any profile is secure", func(t *testing.T) {
@@ -412,7 +419,7 @@ func TestClientAnnounceSecureProfileValidation(t *testing.T) {
 		mediaNonSecure := createAudioMedia()
 		desc := &description.Session{Medias: []*description.Media{mediaSecure, mediaNonSecure}}
 
-		c := createTLSClientWithProtocol(l.Addr().String(), ProtocolTCP)
+		c := createTLSClientWithProtocol(l.Addr().String(), gortsplib.ProtocolTCP)
 		err := c.Start()
 		require.NoError(t, err)
 		defer c.Close()
@@ -423,370 +430,6 @@ func TestClientAnnounceSecureProfileValidation(t *testing.T) {
 		_, err = c.Announce(u, desc)
 		require.NoError(t, err)
 	})
-}
-
-func TestClientRecord(t *testing.T) {
-	for _, ca := range []struct {
-		scheme    string
-		transport string
-		secure    string
-	}{
-		{
-			"rtsp",
-			"udp",
-			"unsecure",
-		},
-		{
-			"rtsp",
-			"tcp",
-			"unsecure",
-		},
-		{
-			"rtsps",
-			"udp",
-			"secure",
-		},
-		{
-			"rtsps",
-			"tcp",
-			"secure",
-		},
-	} {
-		t.Run(ca.scheme+"_"+ca.transport+"_"+ca.secure, func(t *testing.T) {
-			var l net.Listener
-			var err error
-
-			if ca.scheme == "rtsps" {
-				var cert tls.Certificate
-				cert, err = tls.X509KeyPair(serverCert, serverKey)
-				require.NoError(t, err)
-
-				l, err = tls.Listen("tcp", "localhost:8554", &tls.Config{Certificates: []tls.Certificate{cert}})
-				require.NoError(t, err)
-				defer l.Close()
-			} else {
-				l, err = net.Listen("tcp", "localhost:8554")
-				require.NoError(t, err)
-				defer l.Close()
-			}
-
-			serverDone := make(chan struct{})
-			defer func() { <-serverDone }()
-
-			go func() {
-				defer close(serverDone)
-
-				nconn, err2 := l.Accept()
-				require.NoError(t, err2)
-				defer nconn.Close()
-				conn := conn.NewConn(bufio.NewReader(nconn), nconn)
-
-				req, err2 := conn.ReadRequest()
-				require.NoError(t, err2)
-				require.Equal(t, base.Options, req.Method)
-				require.Equal(t, mustParseURL(ca.scheme+"://localhost:8554/teststream"), req.URL)
-
-				err2 = conn.WriteResponse(&base.Response{
-					StatusCode: base.StatusOK,
-					Header: base.Header{
-						"Public": base.HeaderValue{strings.Join([]string{
-							string(base.Announce),
-							string(base.Setup),
-							string(base.Record),
-						}, ", ")},
-					},
-				})
-				require.NoError(t, err2)
-
-				req, err2 = conn.ReadRequest()
-				require.NoError(t, err2)
-				require.Equal(t, base.Announce, req.Method)
-				require.Equal(t, mustParseURL(ca.scheme+"://localhost:8554/teststream"), req.URL)
-
-				desc, err2 := sdpunmarshaler.Unmarshal(req.Body)
-				require.NoError(t, err2)
-
-				var desc2 description.Session
-				err2 = desc2.Unmarshal2(desc)
-				require.NoError(t, err2)
-
-				if ca.secure == "secure" {
-					require.Equal(t, headers.TransportProfileSAVP, desc2.Medias[0].Profile)
-
-					_, err2 = mikeyToContext(desc2.Medias[0].KeyMgmtMikey)
-					require.NoError(t, err2)
-				}
-
-				err2 = conn.WriteResponse(&base.Response{
-					StatusCode: base.StatusOK,
-				})
-				require.NoError(t, err2)
-
-				req, err2 = conn.ReadRequest()
-				require.NoError(t, err2)
-				require.Equal(t, base.Setup, req.Method)
-				require.Equal(t, mustParseURL(
-					ca.scheme+"://localhost:8554/teststream/"+desc2.Medias[0].Control), req.URL)
-
-				var inTH headers.Transport
-				err2 = inTH.Unmarshal(req.Header["Transport"])
-				require.NoError(t, err2)
-
-				require.Equal(t, headers.TransportModeRecord, *inTH.Mode)
-
-				var l1 net.PacketConn
-				var l2 net.PacketConn
-				if ca.transport == "udp" {
-					l1, err2 = net.ListenPacket("udp", "localhost:34556")
-					require.NoError(t, err2)
-					defer l1.Close()
-
-					l2, err2 = net.ListenPacket("udp", "localhost:34557")
-					require.NoError(t, err2)
-					defer l2.Close()
-				}
-
-				h := base.Header{
-					"Session": headers.Session{
-						Session: "ABCDE",
-						Timeout: new(uint(1)),
-					}.Marshal(),
-				}
-
-				th := headers.Transport{
-					Delivery: new(headers.TransportDeliveryUnicast),
-					Profile:  inTH.Profile,
-				}
-
-				var srtpInCtx *wrappedSRTPContext
-				var srtpOutCtx *wrappedSRTPContext
-
-				if ca.secure == "secure" {
-					require.Equal(t, inTH.Profile, headers.TransportProfileSAVP)
-
-					var keyMgmt headers.KeyMgmt
-					err2 = keyMgmt.Unmarshal(req.Header["KeyMgmt"])
-					require.NoError(t, err2)
-
-					pl1, _ := mikeyGetPayload[*mikey.PayloadKEMAC](keyMgmt.MikeyMessage)
-					pl2, _ := mikeyGetPayload[*mikey.PayloadKEMAC](desc2.Medias[0].KeyMgmtMikey)
-					require.Equal(t, pl1, pl2)
-
-					srtpInCtx, err2 = mikeyToContext(keyMgmt.MikeyMessage)
-					require.NoError(t, err2)
-
-					outKey := make([]byte, srtpKeyLength)
-					_, err2 = rand.Read(outKey)
-					require.NoError(t, err2)
-
-					srtpOutCtx = &wrappedSRTPContext{
-						key:   outKey,
-						ssrcs: []uint32{2345423},
-					}
-					err2 = srtpOutCtx.initialize()
-					require.NoError(t, err2)
-
-					var mikeyMsg *mikey.Message
-					mikeyMsg, err2 = contextToMikey(srtpOutCtx)
-					require.NoError(t, err2)
-
-					var enc base.HeaderValue
-					enc, err2 = headers.KeyMgmt{
-						URL:          req.URL.String(),
-						MikeyMessage: mikeyMsg,
-					}.Marshal()
-					require.NoError(t, err2)
-					h["KeyMgmt"] = enc
-				}
-
-				if ca.transport == "udp" {
-					th.Protocol = headers.TransportProtocolUDP
-					th.ServerPorts = &[2]int{34556, 34557}
-					th.ClientPorts = inTH.ClientPorts
-				} else {
-					th.Protocol = headers.TransportProtocolTCP
-					th.InterleavedIDs = inTH.InterleavedIDs
-				}
-
-				h["Transport"] = th.Marshal()
-
-				err2 = conn.WriteResponse(&base.Response{
-					StatusCode: base.StatusOK,
-					Header:     h,
-				})
-				require.NoError(t, err2)
-
-				req, err2 = conn.ReadRequest()
-				require.NoError(t, err2)
-				require.Equal(t, base.Record, req.Method)
-				require.Equal(t, mustParseURL(ca.scheme+"://localhost:8554/teststream"), req.URL)
-
-				err2 = conn.WriteResponse(&base.Response{
-					StatusCode: base.StatusOK,
-				})
-				require.NoError(t, err2)
-
-				// client -> server
-
-				var buf []byte
-
-				if ca.transport == "udp" {
-					buf = make([]byte, 2048)
-					var n int
-					n, _, err2 = l1.ReadFrom(buf)
-					require.NoError(t, err2)
-					buf = buf[:n]
-				} else {
-					var f *base.InterleavedFrame
-					f, err2 = conn.ReadInterleavedFrame()
-					require.NoError(t, err2)
-					require.Equal(t, 0, f.Channel)
-					buf = f.Payload
-				}
-
-				if ca.secure == "secure" {
-					buf, err2 = srtpInCtx.decryptRTP(buf, buf, nil)
-					require.NoError(t, err2)
-				}
-
-				var pkt rtp.Packet
-				err2 = pkt.Unmarshal(buf)
-				require.NoError(t, err2)
-				require.Equal(t, testRTPPacket, pkt)
-
-				// client -> server keepalive
-
-				if ca.transport == "udp" {
-					recv := make(chan struct{})
-					go func() {
-						defer close(recv)
-						var req2 *base.Request
-						var err3 error
-						req2, err3 = conn.ReadRequest()
-						require.NoError(t, err3)
-						require.Equal(t, base.Options, req2.Method)
-					}()
-
-					select {
-					case <-recv:
-					case <-time.After(2 * time.Second):
-						t.Errorf("should not happen")
-					}
-				}
-
-				// server -> client
-
-				buf = testRTCPPacketMarshaled
-
-				if ca.secure == "secure" {
-					encr := make([]byte, 2000)
-					encr, err2 = srtpOutCtx.encryptRTCP(encr, buf, nil)
-					require.NoError(t, err2)
-					buf = encr
-				}
-
-				if ca.transport == "udp" {
-					_, err2 = l2.WriteTo(buf, &net.UDPAddr{
-						IP:   net.ParseIP("127.0.0.1"),
-						Port: th.ClientPorts[1],
-					})
-					require.NoError(t, err2)
-				} else {
-					err2 = conn.WriteInterleavedFrame(&base.InterleavedFrame{
-						Channel: 1,
-						Payload: buf,
-					}, make([]byte, 1024))
-					require.NoError(t, err2)
-				}
-
-				// on TCP the initial RTCP sender report may arrive before TEARDOWN
-				req, err2 = readRequestIgnoreFrames(conn)
-				require.NoError(t, err2)
-				require.Equal(t, base.Teardown, req.Method)
-				require.Equal(t, mustParseURL(ca.scheme+"://localhost:8554/teststream"), req.URL)
-
-				err2 = conn.WriteResponse(&base.Response{
-					StatusCode: base.StatusOK,
-				})
-				require.NoError(t, err2)
-			}()
-
-			recvDone := make(chan struct{})
-
-			c := Client{
-				TLSConfig: &tls.Config{
-					InsecureSkipVerify: true,
-				},
-				Protocol: func() *Protocol {
-					if ca.transport == "udp" {
-						v := ProtocolUDP
-						return &v
-					}
-					v := ProtocolTCP
-					return &v
-				}(),
-			}
-
-			medi := testH264Media
-			medias := []*description.Media{medi}
-
-			err = record(&c, ca.scheme+"://localhost:8554/teststream", medias,
-				func(_ *description.Media, pkt rtcp.Packet) {
-					require.Equal(t, &testRTCPPacket, pkt)
-					close(recvDone)
-				})
-			require.NoError(t, err)
-
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				c.Wait() //nolint:errcheck
-			}()
-
-			err = c.WritePacketRTP(medi, &testRTPPacket)
-			require.NoError(t, err)
-
-			<-recvDone
-
-			c.Close()
-
-			// test that stats are available after client is closed
-			s := c.Stats()
-			require.Equal(t, s.Conn.InboundBytes, s.Conn.BytesReceived)
-			require.Equal(t, s.Conn.OutboundBytes, s.Conn.BytesSent)
-			require.Equal(t, s.Session.InboundBytes, s.Session.BytesReceived)
-			require.Equal(t, s.Session.OutboundBytes, s.Session.BytesSent)
-			require.Equal(t, s.Session.InboundRTPPackets, s.Session.RTPPacketsReceived)
-			require.Equal(t, s.Session.OutboundRTPPackets, s.Session.RTPPacketsSent)
-			require.Equal(t, s.Session.InboundRTCPPackets, s.Session.RTCPPacketsReceived)
-			require.Equal(t, s.Session.OutboundRTCPPackets, s.Session.RTCPPacketsSent)
-			require.Len(t, s.Session.Medias, 1)
-
-			mediaStats := s.Session.Medias[medias[0]]
-			require.Equal(t, mediaStats.InboundBytes, mediaStats.BytesReceived)
-			require.Equal(t, mediaStats.OutboundBytes, mediaStats.BytesSent)
-			require.Equal(t, mediaStats.InboundRTCPPackets, mediaStats.RTCPPacketsReceived)
-			require.Equal(t, mediaStats.OutboundRTCPPackets, mediaStats.RTCPPacketsSent)
-
-			formatStats := mediaStats.Formats[medias[0].Formats[0]]
-			require.Equal(t, formatStats.InboundRTPPackets, formatStats.RTPPacketsReceived)
-			require.Equal(t, formatStats.OutboundRTPPackets, formatStats.RTPPacketsSent)
-			require.Equal(t, formatStats.InboundRTPPacketsLost, formatStats.RTPPacketsLost)
-			require.Equal(t, formatStats.InboundRTPPacketsJitter, formatStats.RTPPacketsJitter)
-			require.Equal(t, formatStats.InboundRTPPacketsLastSequenceNumber, formatStats.RTPPacketsLastSequenceNumber)
-			require.Equal(t, formatStats.OutboundRTPPacketsLastNTP, formatStats.RTPPacketsLastNTP)
-
-			require.Greater(t, s.Session.BytesSent, uint64(15))
-			require.Less(t, s.Session.BytesSent, uint64(150))
-			require.Greater(t, s.Session.BytesReceived, uint64(19))
-			require.Less(t, s.Session.BytesReceived, uint64(40))
-
-			<-done
-
-			err = c.WritePacketRTP(medi, &testRTPPacket)
-			require.Error(t, err)
-		})
-	}
 }
 
 func TestClientRecordSocketError(t *testing.T) {
@@ -877,16 +520,16 @@ func TestClientRecordSocketError(t *testing.T) {
 				require.NoError(t, err2)
 			}()
 
-			c := Client{
+			c := gortsplib.Client{
 				TLSConfig: &tls.Config{
 					InsecureSkipVerify: true,
 				},
-				Protocol: func() *Protocol {
+				Protocol: func() *gortsplib.Protocol {
 					if transport == "udp" {
-						v := ProtocolUDP
+						v := gortsplib.ProtocolUDP
 						return &v
 					}
-					v := ProtocolTCP
+					v := gortsplib.ProtocolTCP
 					return &v
 				}(),
 			}
@@ -1024,13 +667,13 @@ func TestClientRecordPauseRecordSerial(t *testing.T) {
 				require.NoError(t, err2)
 			}()
 
-			c := Client{
-				Protocol: func() *Protocol {
+			c := gortsplib.Client{
+				Protocol: func() *gortsplib.Protocol {
 					if transport == "udp" {
-						v := ProtocolUDP
+						v := gortsplib.ProtocolUDP
 						return &v
 					}
-					v := ProtocolTCP
+					v := gortsplib.ProtocolTCP
 					return &v
 				}(),
 			}
@@ -1063,15 +706,15 @@ func TestClientRecordPauseRecordSerial(t *testing.T) {
 func TestClientRecordReportedLostStats(t *testing.T) {
 	receiverReportReceived := make(chan struct{})
 
-	s := &Server{
+	s := &gortsplib.Server{
 		Handler: &testServerHandler{
-			onAnnounce: func(*ServerHandlerOnAnnounceCtx) (*base.Response, error) {
+			onAnnounce: func(*gortsplib.ServerHandlerOnAnnounceCtx) (*base.Response, error) {
 				return &base.Response{StatusCode: base.StatusOK}, nil
 			},
-			onSetup: func(*ServerHandlerOnSetupCtx) (*base.Response, *ServerStream, error) {
+			onSetup: func(*gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
 				return &base.Response{StatusCode: base.StatusOK}, nil, nil
 			},
-			onRecord: func(ctx *ServerHandlerOnRecordCtx) (*base.Response, error) {
+			onRecord: func(ctx *gortsplib.ServerHandlerOnRecordCtx) (*base.Response, error) {
 				ctx.Session.OnPacketRTPAny(func(medi *description.Media, _ format.Format, pkt *rtp.Packet) {
 					err := ctx.Session.WritePacketRTCP(medi, &rtcp.ReceiverReport{
 						Reports: []rtcp.ReceptionReport{{
@@ -1092,7 +735,7 @@ func TestClientRecordReportedLostStats(t *testing.T) {
 	require.NoError(t, err)
 	defer s.Close()
 
-	c := Client{Protocol: new(ProtocolTCP)}
+	c := gortsplib.Client{Protocol: new(gortsplib.ProtocolTCP)}
 	err = record(&c, "rtsp://localhost:8554/teststream", []*description.Media{testH264Media},
 		func(_ *description.Media, pkt rtcp.Packet) {
 			if rr, ok := pkt.(*rtcp.ReceiverReport); ok {
@@ -1245,13 +888,13 @@ func TestClientRecordPauseRecordParallel(t *testing.T) {
 				require.NoError(t, err2)
 			}()
 
-			c := Client{
-				Protocol: func() *Protocol {
+			c := gortsplib.Client{
+				Protocol: func() *gortsplib.Protocol {
 					if transport == "udp" {
-						v := ProtocolUDP
+						v := gortsplib.ProtocolUDP
 						return &v
 					}
-					v := ProtocolTCP
+					v := gortsplib.ProtocolTCP
 					return &v
 				}(),
 			}
@@ -1417,7 +1060,7 @@ func TestClientRecordAutomaticProtocol(t *testing.T) {
 		require.NoError(t, err2)
 	}()
 
-	c := Client{}
+	c := gortsplib.Client{}
 
 	medi := testH264Media
 	medias := []*description.Media{medi}
@@ -1576,13 +1219,13 @@ func TestClientRecordDecodeErrors(t *testing.T) {
 				require.NoError(t, err2)
 			}()
 
-			c := Client{
-				Protocol: func() *Protocol {
+			c := gortsplib.Client{
+				Protocol: func() *gortsplib.Protocol {
 					if ca.proto == "udp" {
-						v := ProtocolUDP
+						v := gortsplib.ProtocolUDP
 						return &v
 					}
-					v := ProtocolTCP
+					v := gortsplib.ProtocolTCP
 					return &v
 				}(),
 				OnDecodeError: func(err error) {
@@ -1607,6 +1250,484 @@ func TestClientRecordDecodeErrors(t *testing.T) {
 			defer c.Close()
 
 			<-errorRecv
+		})
+	}
+}
+
+func TestClientRecordIgnoreTCPRTPPackets(t *testing.T) {
+	l, err := net.Listen("tcp", "localhost:8554")
+	require.NoError(t, err)
+	defer l.Close()
+
+	serverDone := make(chan struct{})
+	defer func() { <-serverDone }()
+
+	go func() {
+		defer close(serverDone)
+
+		nconn, err2 := l.Accept()
+		require.NoError(t, err2)
+		defer nconn.Close()
+		conn := conn.NewConn(bufio.NewReader(nconn), nconn)
+
+		req, err2 := conn.ReadRequest()
+		require.NoError(t, err2)
+		require.Equal(t, base.Options, req.Method)
+
+		err2 = conn.WriteResponse(&base.Response{
+			StatusCode: base.StatusOK,
+			Header: base.Header{
+				"Public": base.HeaderValue{strings.Join([]string{
+					string(base.Announce),
+					string(base.Setup),
+					string(base.Record),
+				}, ", ")},
+			},
+		})
+		require.NoError(t, err2)
+
+		req, err2 = conn.ReadRequest()
+		require.NoError(t, err2)
+		require.Equal(t, base.Announce, req.Method)
+
+		err2 = conn.WriteResponse(&base.Response{
+			StatusCode: base.StatusOK,
+		})
+		require.NoError(t, err2)
+
+		req, err2 = conn.ReadRequest()
+		require.NoError(t, err2)
+		require.Equal(t, base.Setup, req.Method)
+
+		var inTH headers.Transport
+		err2 = inTH.Unmarshal(req.Header["Transport"])
+		require.NoError(t, err2)
+
+		th := headers.Transport{
+			Delivery:       new(headers.TransportDeliveryUnicast),
+			Protocol:       headers.TransportProtocolTCP,
+			InterleavedIDs: inTH.InterleavedIDs,
+		}
+
+		err2 = conn.WriteResponse(&base.Response{
+			StatusCode: base.StatusOK,
+			Header: base.Header{
+				"Transport": th.Marshal(),
+			},
+		})
+		require.NoError(t, err2)
+
+		req, err2 = conn.ReadRequest()
+		require.NoError(t, err2)
+		require.Equal(t, base.Record, req.Method)
+
+		err2 = conn.WriteResponse(&base.Response{
+			StatusCode: base.StatusOK,
+		})
+		require.NoError(t, err2)
+
+		err2 = conn.WriteInterleavedFrame(&base.InterleavedFrame{
+			Channel: 0,
+			Payload: testRTPPacketMarshaled,
+		}, make([]byte, 1024))
+		require.NoError(t, err2)
+
+		err2 = conn.WriteInterleavedFrame(&base.InterleavedFrame{
+			Channel: 1,
+			Payload: testRTCPPacketMarshaled,
+		}, make([]byte, 1024))
+		require.NoError(t, err2)
+
+		req, err2 = conn.ReadRequest()
+		require.NoError(t, err2)
+		require.Equal(t, base.Teardown, req.Method)
+
+		err2 = conn.WriteResponse(&base.Response{
+			StatusCode: base.StatusOK,
+		})
+		require.NoError(t, err2)
+	}()
+
+	rtcpReceived := make(chan struct{})
+
+	c := gortsplib.Client{
+		Protocol: new(gortsplib.ProtocolTCP),
+	}
+
+	medias := []*description.Media{testH264Media}
+
+	err = record(&c, "rtsp://localhost:8554/teststream", medias,
+		func(_ *description.Media, _ rtcp.Packet) {
+			close(rtcpReceived)
+		})
+	require.NoError(t, err)
+	defer c.Close()
+
+	<-rtcpReceived
+}
+
+func TestClientRecord(t *testing.T) {
+	for _, ca := range []struct {
+		scheme    string
+		transport string
+		secure    string
+	}{
+		{
+			"rtsp",
+			"udp",
+			"unsecure",
+		},
+		{
+			"rtsp",
+			"tcp",
+			"unsecure",
+		},
+		{
+			"rtsps",
+			"udp",
+			"secure",
+		},
+		{
+			"rtsps",
+			"tcp",
+			"secure",
+		},
+	} {
+		t.Run(ca.scheme+"_"+ca.transport+"_"+ca.secure, func(t *testing.T) {
+			var l net.Listener
+			var err error
+
+			if ca.scheme == "rtsps" {
+				var cert tls.Certificate
+				cert, err = tls.X509KeyPair(serverCert, serverKey)
+				require.NoError(t, err)
+
+				l, err = tls.Listen("tcp", "localhost:8554", &tls.Config{Certificates: []tls.Certificate{cert}})
+				require.NoError(t, err)
+				defer l.Close()
+			} else {
+				l, err = net.Listen("tcp", "localhost:8554")
+				require.NoError(t, err)
+				defer l.Close()
+			}
+
+			serverDone := make(chan struct{})
+			defer func() { <-serverDone }()
+
+			go func() {
+				defer close(serverDone)
+
+				nconn, err2 := l.Accept()
+				require.NoError(t, err2)
+				defer nconn.Close()
+				conn := conn.NewConn(bufio.NewReader(nconn), nconn)
+
+				req, err2 := conn.ReadRequest()
+				require.NoError(t, err2)
+				require.Equal(t, base.Options, req.Method)
+				require.Equal(t, mustParseURL(ca.scheme+"://localhost:8554/teststream"), req.URL)
+
+				err2 = conn.WriteResponse(&base.Response{
+					StatusCode: base.StatusOK,
+					Header: base.Header{
+						"Public": base.HeaderValue{strings.Join([]string{
+							string(base.Announce),
+							string(base.Setup),
+							string(base.Record),
+						}, ", ")},
+					},
+				})
+				require.NoError(t, err2)
+
+				req, err2 = conn.ReadRequest()
+				require.NoError(t, err2)
+				require.Equal(t, base.Announce, req.Method)
+				require.Equal(t, mustParseURL(ca.scheme+"://localhost:8554/teststream"), req.URL)
+
+				desc, err2 := sdpunmarshaler.Unmarshal(req.Body)
+				require.NoError(t, err2)
+
+				var desc2 description.Session
+				err2 = desc2.Unmarshal2(desc)
+				require.NoError(t, err2)
+
+				if ca.secure == "secure" {
+					require.Equal(t, headers.TransportProfileSAVP, desc2.Medias[0].Profile)
+
+					err2 = (&srtpcontext.Context{}).FromMIKEY(desc2.Medias[0].KeyMgmtMikey)
+					require.NoError(t, err2)
+				}
+
+				err2 = conn.WriteResponse(&base.Response{
+					StatusCode: base.StatusOK,
+				})
+				require.NoError(t, err2)
+
+				req, err2 = conn.ReadRequest()
+				require.NoError(t, err2)
+				require.Equal(t, base.Setup, req.Method)
+				require.Equal(t, mustParseURL(
+					ca.scheme+"://localhost:8554/teststream/"+desc2.Medias[0].Control), req.URL)
+
+				var inTH headers.Transport
+				err2 = inTH.Unmarshal(req.Header["Transport"])
+				require.NoError(t, err2)
+
+				require.Equal(t, headers.TransportModeRecord, *inTH.Mode)
+
+				var l1 net.PacketConn
+				var l2 net.PacketConn
+				if ca.transport == "udp" {
+					l1, err2 = net.ListenPacket("udp", "localhost:34556")
+					require.NoError(t, err2)
+					defer l1.Close()
+
+					l2, err2 = net.ListenPacket("udp", "localhost:34557")
+					require.NoError(t, err2)
+					defer l2.Close()
+				}
+
+				h := base.Header{
+					"Session": headers.Session{
+						Session: "ABCDE",
+						Timeout: new(uint(1)),
+					}.Marshal(),
+				}
+
+				th := headers.Transport{
+					Delivery: new(headers.TransportDeliveryUnicast),
+					Profile:  inTH.Profile,
+				}
+
+				var srtpInCtx *srtpcontext.Context
+				var srtpOutCtx *srtpcontext.Context
+
+				if ca.secure == "secure" {
+					require.Equal(t, inTH.Profile, headers.TransportProfileSAVP)
+
+					var keyMgmt headers.KeyMgmt
+					err2 = keyMgmt.Unmarshal(req.Header["KeyMgmt"])
+					require.NoError(t, err2)
+
+					pl1, _ := mikeyGetPayload[*mikey.PayloadKEMAC](keyMgmt.MikeyMessage)
+					pl2, _ := mikeyGetPayload[*mikey.PayloadKEMAC](desc2.Medias[0].KeyMgmtMikey)
+					require.Equal(t, pl1, pl2)
+
+					srtpInCtx = &srtpcontext.Context{}
+
+					err2 = srtpInCtx.FromMIKEY(keyMgmt.MikeyMessage)
+					require.NoError(t, err2)
+
+					outKey := make([]byte, srtpcontext.KeyLength)
+					_, err2 = rand.Read(outKey)
+					require.NoError(t, err2)
+
+					srtpOutCtx = &srtpcontext.Context{
+						Key:   outKey,
+						SSRCs: []uint32{2345423},
+					}
+					err2 = srtpOutCtx.Initialize()
+					require.NoError(t, err2)
+
+					var mikeyMsg *mikey.Message
+					mikeyMsg, err2 = srtpOutCtx.ToMIKEY()
+					require.NoError(t, err2)
+
+					var enc base.HeaderValue
+					enc, err2 = headers.KeyMgmt{
+						URL:          req.URL.String(),
+						MikeyMessage: mikeyMsg,
+					}.Marshal()
+					require.NoError(t, err2)
+					h["KeyMgmt"] = enc
+				}
+
+				if ca.transport == "udp" {
+					th.Protocol = headers.TransportProtocolUDP
+					th.ServerPorts = &[2]int{34556, 34557}
+					th.ClientPorts = inTH.ClientPorts
+				} else {
+					th.Protocol = headers.TransportProtocolTCP
+					th.InterleavedIDs = inTH.InterleavedIDs
+				}
+
+				h["Transport"] = th.Marshal()
+
+				err2 = conn.WriteResponse(&base.Response{
+					StatusCode: base.StatusOK,
+					Header:     h,
+				})
+				require.NoError(t, err2)
+
+				req, err2 = conn.ReadRequest()
+				require.NoError(t, err2)
+				require.Equal(t, base.Record, req.Method)
+				require.Equal(t, mustParseURL(ca.scheme+"://localhost:8554/teststream"), req.URL)
+
+				err2 = conn.WriteResponse(&base.Response{
+					StatusCode: base.StatusOK,
+				})
+				require.NoError(t, err2)
+
+				// client -> server
+
+				var buf []byte
+
+				if ca.transport == "udp" {
+					buf = make([]byte, 2048)
+					var n int
+					n, _, err2 = l1.ReadFrom(buf)
+					require.NoError(t, err2)
+					buf = buf[:n]
+				} else {
+					var f *base.InterleavedFrame
+					f, err2 = conn.ReadInterleavedFrame()
+					require.NoError(t, err2)
+					require.Equal(t, 0, f.Channel)
+					buf = f.Payload
+				}
+
+				if ca.secure == "secure" {
+					buf, err2 = srtpInCtx.DecryptRTP(buf, buf, nil)
+					require.NoError(t, err2)
+				}
+
+				var pkt rtp.Packet
+				err2 = pkt.Unmarshal(buf)
+				require.NoError(t, err2)
+				require.Equal(t, testRTPPacket, pkt)
+
+				// client -> server keepalive
+
+				if ca.transport == "udp" {
+					recv := make(chan struct{})
+					go func() {
+						defer close(recv)
+						var req2 *base.Request
+						var err3 error
+						req2, err3 = conn.ReadRequest()
+						require.NoError(t, err3)
+						require.Equal(t, base.Options, req2.Method)
+					}()
+
+					select {
+					case <-recv:
+					case <-time.After(2 * time.Second):
+						t.Errorf("should not happen")
+					}
+				}
+
+				// server -> client
+
+				buf = testRTCPPacketMarshaled
+
+				if ca.secure == "secure" {
+					encr := make([]byte, 2000)
+					encr, err2 = srtpOutCtx.EncryptRTCP(encr, buf, nil)
+					require.NoError(t, err2)
+					buf = encr
+				}
+
+				if ca.transport == "udp" {
+					_, err2 = l2.WriteTo(buf, &net.UDPAddr{
+						IP:   net.ParseIP("127.0.0.1"),
+						Port: th.ClientPorts[1],
+					})
+					require.NoError(t, err2)
+				} else {
+					err2 = conn.WriteInterleavedFrame(&base.InterleavedFrame{
+						Channel: 1,
+						Payload: buf,
+					}, make([]byte, 1024))
+					require.NoError(t, err2)
+				}
+
+				// on TCP the initial RTCP sender report may arrive before TEARDOWN
+				req, err2 = readRequestIgnoreFrames(conn)
+				require.NoError(t, err2)
+				require.Equal(t, base.Teardown, req.Method)
+				require.Equal(t, mustParseURL(ca.scheme+"://localhost:8554/teststream"), req.URL)
+
+				err2 = conn.WriteResponse(&base.Response{
+					StatusCode: base.StatusOK,
+				})
+				require.NoError(t, err2)
+			}()
+
+			recvDone := make(chan struct{})
+
+			c := gortsplib.Client{
+				TLSConfig: &tls.Config{
+					InsecureSkipVerify: true,
+				},
+				Protocol: func() *gortsplib.Protocol {
+					if ca.transport == "udp" {
+						v := gortsplib.ProtocolUDP
+						return &v
+					}
+					v := gortsplib.ProtocolTCP
+					return &v
+				}(),
+			}
+
+			medi := testH264Media
+			medias := []*description.Media{medi}
+
+			err = record(&c, ca.scheme+"://localhost:8554/teststream", medias,
+				func(_ *description.Media, pkt rtcp.Packet) {
+					require.Equal(t, &testRTCPPacket, pkt)
+					close(recvDone)
+				})
+			require.NoError(t, err)
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				c.Wait() //nolint:errcheck
+			}()
+
+			err = c.WritePacketRTP(medi, &testRTPPacket)
+			require.NoError(t, err)
+
+			<-recvDone
+
+			c.Close()
+
+			// test that stats are available after client is closed
+			s := c.Stats()
+			require.Equal(t, s.Conn.InboundBytes, s.Conn.BytesReceived)
+			require.Equal(t, s.Conn.OutboundBytes, s.Conn.BytesSent)
+			require.Equal(t, s.Session.InboundBytes, s.Session.BytesReceived)
+			require.Equal(t, s.Session.OutboundBytes, s.Session.BytesSent)
+			require.Equal(t, s.Session.InboundRTPPackets, s.Session.RTPPacketsReceived)
+			require.Equal(t, s.Session.OutboundRTPPackets, s.Session.RTPPacketsSent)
+			require.Equal(t, s.Session.InboundRTCPPackets, s.Session.RTCPPacketsReceived)
+			require.Equal(t, s.Session.OutboundRTCPPackets, s.Session.RTCPPacketsSent)
+			require.Len(t, s.Session.Medias, 1)
+
+			mediaStats := s.Session.Medias[medias[0]]
+			require.Equal(t, mediaStats.InboundBytes, mediaStats.BytesReceived)
+			require.Equal(t, mediaStats.OutboundBytes, mediaStats.BytesSent)
+			require.Equal(t, mediaStats.InboundRTCPPackets, mediaStats.RTCPPacketsReceived)
+			require.Equal(t, mediaStats.OutboundRTCPPackets, mediaStats.RTCPPacketsSent)
+
+			formatStats := mediaStats.Formats[medias[0].Formats[0]]
+			require.Equal(t, formatStats.InboundRTPPackets, formatStats.RTPPacketsReceived)
+			require.Equal(t, formatStats.OutboundRTPPackets, formatStats.RTPPacketsSent)
+			require.Equal(t, formatStats.InboundRTPPacketsLost, formatStats.RTPPacketsLost)
+			require.Equal(t, formatStats.InboundRTPPacketsJitter, formatStats.RTPPacketsJitter)
+			require.Equal(t, formatStats.InboundRTPPacketsLastSequenceNumber, formatStats.RTPPacketsLastSequenceNumber)
+			require.Equal(t, formatStats.OutboundRTPPacketsLastNTP, formatStats.RTPPacketsLastNTP)
+
+			require.Greater(t, s.Session.BytesSent, uint64(15))
+			require.Less(t, s.Session.BytesSent, uint64(150))
+			require.Greater(t, s.Session.BytesReceived, uint64(19))
+			require.Less(t, s.Session.BytesReceived, uint64(40))
+
+			<-done
+
+			err = c.WritePacketRTP(medi, &testRTPPacket)
+			require.Error(t, err)
 		})
 	}
 }
@@ -1763,21 +1884,21 @@ func TestClientRecordRTCPReport(t *testing.T) {
 			var curTime time.Time
 			var curTimeMutex sync.Mutex
 
-			c := Client{
-				Protocol: func() *Protocol {
+			c := gortsplib.Client{
+				Protocol: func() *gortsplib.Protocol {
 					if ca == "udp" {
-						v := ProtocolUDP
+						v := gortsplib.ProtocolUDP
 						return &v
 					}
-					v := ProtocolTCP
+					v := gortsplib.ProtocolTCP
 					return &v
 				}(),
-				timeNow: func() time.Time {
+				TimeNow: func() time.Time {
 					curTimeMutex.Lock()
 					defer curTimeMutex.Unlock()
 					return curTime
 				},
-				senderReportPeriod: 100 * time.Millisecond,
+				SenderReportPeriod: 100 * time.Millisecond,
 			}
 
 			medi := testH264Media
@@ -1814,116 +1935,4 @@ func TestClientRecordRTCPReport(t *testing.T) {
 			<-report2Received
 		})
 	}
-}
-
-func TestClientRecordIgnoreTCPRTPPackets(t *testing.T) {
-	l, err := net.Listen("tcp", "localhost:8554")
-	require.NoError(t, err)
-	defer l.Close()
-
-	serverDone := make(chan struct{})
-	defer func() { <-serverDone }()
-
-	go func() {
-		defer close(serverDone)
-
-		nconn, err2 := l.Accept()
-		require.NoError(t, err2)
-		defer nconn.Close()
-		conn := conn.NewConn(bufio.NewReader(nconn), nconn)
-
-		req, err2 := conn.ReadRequest()
-		require.NoError(t, err2)
-		require.Equal(t, base.Options, req.Method)
-
-		err2 = conn.WriteResponse(&base.Response{
-			StatusCode: base.StatusOK,
-			Header: base.Header{
-				"Public": base.HeaderValue{strings.Join([]string{
-					string(base.Announce),
-					string(base.Setup),
-					string(base.Record),
-				}, ", ")},
-			},
-		})
-		require.NoError(t, err2)
-
-		req, err2 = conn.ReadRequest()
-		require.NoError(t, err2)
-		require.Equal(t, base.Announce, req.Method)
-
-		err2 = conn.WriteResponse(&base.Response{
-			StatusCode: base.StatusOK,
-		})
-		require.NoError(t, err2)
-
-		req, err2 = conn.ReadRequest()
-		require.NoError(t, err2)
-		require.Equal(t, base.Setup, req.Method)
-
-		var inTH headers.Transport
-		err2 = inTH.Unmarshal(req.Header["Transport"])
-		require.NoError(t, err2)
-
-		th := headers.Transport{
-			Delivery:       new(headers.TransportDeliveryUnicast),
-			Protocol:       headers.TransportProtocolTCP,
-			InterleavedIDs: inTH.InterleavedIDs,
-		}
-
-		err2 = conn.WriteResponse(&base.Response{
-			StatusCode: base.StatusOK,
-			Header: base.Header{
-				"Transport": th.Marshal(),
-			},
-		})
-		require.NoError(t, err2)
-
-		req, err2 = conn.ReadRequest()
-		require.NoError(t, err2)
-		require.Equal(t, base.Record, req.Method)
-
-		err2 = conn.WriteResponse(&base.Response{
-			StatusCode: base.StatusOK,
-		})
-		require.NoError(t, err2)
-
-		err2 = conn.WriteInterleavedFrame(&base.InterleavedFrame{
-			Channel: 0,
-			Payload: testRTPPacketMarshaled,
-		}, make([]byte, 1024))
-		require.NoError(t, err2)
-
-		err2 = conn.WriteInterleavedFrame(&base.InterleavedFrame{
-			Channel: 1,
-			Payload: testRTCPPacketMarshaled,
-		}, make([]byte, 1024))
-		require.NoError(t, err2)
-
-		req, err2 = conn.ReadRequest()
-		require.NoError(t, err2)
-		require.Equal(t, base.Teardown, req.Method)
-
-		err2 = conn.WriteResponse(&base.Response{
-			StatusCode: base.StatusOK,
-		})
-		require.NoError(t, err2)
-	}()
-
-	rtcpReceived := make(chan struct{})
-
-	c := Client{
-		Protocol: new(ProtocolTCP),
-	}
-
-	medias := []*description.Media{testH264Media}
-
-	err = record(&c, "rtsp://localhost:8554/teststream", medias,
-		func(_ *description.Media, _ rtcp.Packet) {
-			close(rtcpReceived)
-		})
-	require.NoError(t, err)
-	defer c.Close()
-
-	<-rtcpReceived
 }

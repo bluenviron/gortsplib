@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
+	"github.com/bluenviron/gortsplib/v5/pkg/headers/internal"
 )
 
 func leadingZero(v uint) string {
@@ -285,7 +286,7 @@ func (h *Range) Unmarshal(v base.HeaderValue) error {
 		return fmt.Errorf("value provided multiple times (%v)", v)
 	}
 
-	kvs, err := keyValParse(v[0], ';')
+	kvs, err := internal.KeyValParse(v[0], ';')
 	if err != nil {
 		return err
 	}

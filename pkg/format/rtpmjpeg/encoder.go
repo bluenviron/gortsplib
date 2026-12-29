@@ -2,10 +2,13 @@ package rtpmjpeg
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/jpeg"
 	"github.com/pion/rtp"
+
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpmjpeg/internal"
 )
 
 const (
@@ -20,7 +23,22 @@ func randUint32() (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]), nil
+	return binary.BigEndian.Uint32(b[:]), nil
+}
+
+func packetCount(payloadMaxSize, headerSize, quantizationHeaderSize, dataSize int) int {
+	firstCapacity := payloadMaxSize - headerSize - quantizationHeaderSize
+	if dataSize <= firstCapacity {
+		return 1
+	}
+
+	otherCapacity := payloadMaxSize - headerSize
+	rest := dataSize - firstCapacity
+	n := rest / otherCapacity
+	if rest%otherCapacity != 0 {
+		n++
+	}
+	return 1 + n
 }
 
 // Encoder is a RTP/M-JPEG encoder.
@@ -86,11 +104,11 @@ outer:
 		case 0xE0, 0xE1, 0xE2, // JFIF
 			jpeg.MarkerDefineHuffmanTable,
 			jpeg.MarkerComment:
-			mlen := int(image[0])<<8 | int(image[1])
+			mlen := int(binary.BigEndian.Uint16(image))
 			image = image[mlen:]
 
 		case jpeg.MarkerDefineQuantizationTable:
-			mlen := int(image[0])<<8 | int(image[1])
+			mlen := int(binary.BigEndian.Uint16(image))
 
 			var dqt jpeg.DefineQuantizationTable
 			err := dqt.Unmarshal(image[2:mlen])
@@ -104,7 +122,7 @@ outer:
 			}
 
 		case jpeg.MarkerDefineRestartInterval:
-			mlen := int(image[0])<<8 | int(image[1])
+			mlen := int(binary.BigEndian.Uint16(image))
 
 			dri = &jpeg.DefineRestartInterval{}
 			err := dri.Unmarshal(image[2:mlen])
@@ -114,7 +132,7 @@ outer:
 			image = image[mlen:]
 
 		case jpeg.MarkerStartOfFrame1:
-			mlen := int(image[0])<<8 | int(image[1])
+			mlen := int(binary.BigEndian.Uint16(image))
 
 			sof = &jpeg.StartOfFrame1{}
 			sofData := image[2:mlen]
@@ -126,7 +144,7 @@ outer:
 			image = image[mlen:]
 
 		case jpeg.MarkerStartOfScan:
-			mlen := int(image[0])<<8 | int(image[1])
+			mlen := int(binary.BigEndian.Uint16(image))
 
 			var sos jpeg.StartOfScan
 			err := sos.Unmarshal(image[2:mlen])
@@ -154,7 +172,7 @@ outer:
 		return nil, fmt.Errorf("chrominance quantization table %d is missing", tableIDs[1])
 	}
 
-	jh := headerJPEG{
+	jh := internal.HeaderJPEG{
 		TypeSpecific: 0,
 		Type:         sof.Type,
 		Quantization: 255,
@@ -169,56 +187,56 @@ outer:
 		jh.Type += 64
 	}
 
-	first := true
-	offset := 0
-	var ret []*rtp.Packet
+	headerSize := len(jh.Marshal(nil))
+	if dri != nil {
+		headerSize += len(internal.HeaderRestartMarker{}.Marshal(nil))
+	}
+	quantizationHeader := internal.HeaderQuantizationTable{
+		Tables: [][]byte{lumaTable, chromaTable},
+	}
+	quantizationHeaderSize := len(quantizationHeader.Marshal(nil))
 
-	for {
-		var buf []byte
+	packetCount := packetCount(e.PayloadMaxSize, headerSize, quantizationHeaderSize, len(data))
+	packets := make([]rtp.Packet, packetCount)
+	ret := make([]*rtp.Packet, packetCount)
+	buf := make([]byte, 0, len(data)+packetCount*headerSize+quantizationHeaderSize)
+	offset := 0
+
+	for i := range ret {
+		start := len(buf)
 
 		jh.FragmentOffset = uint32(offset)
-		buf = jh.marshal(buf)
+		buf = jh.Marshal(buf)
 
 		if dri != nil {
-			buf = headerRestartMarker{
+			buf = internal.HeaderRestartMarker{
 				Interval: dri.Interval,
 				Count:    0xFFFF,
-			}.marshal(buf)
+			}.Marshal(buf)
 		}
 
-		if first {
-			first = false
-
-			buf = (headerQuantizationTable{
-				Tables: [][]byte{lumaTable, chromaTable},
-			}).marshal(buf)
+		if i == 0 {
+			buf = quantizationHeader.Marshal(buf)
 		}
 
-		remaining := e.PayloadMaxSize - len(buf)
-		ldata := len(data)
-		if remaining > ldata {
-			remaining = ldata
-		}
+		remaining := min(e.PayloadMaxSize-(len(buf)-start), len(data))
 
 		buf = append(buf, data[:remaining]...)
 		data = data[remaining:]
 		offset += remaining
 
-		ret = append(ret, &rtp.Packet{
+		packets[i] = rtp.Packet{
 			Header: rtp.Header{
 				Version:        rtpVersion,
 				PayloadType:    payloadType,
 				SequenceNumber: e.sequenceNumber,
 				SSRC:           *e.SSRC,
-				Marker:         len(data) == 0,
+				Marker:         i == packetCount-1,
 			},
-			Payload: buf,
-		})
-		e.sequenceNumber++
-
-		if len(data) == 0 {
-			break
+			Payload: buf[start:len(buf):len(buf)],
 		}
+		ret[i] = &packets[i]
+		e.sequenceNumber++
 	}
 
 	return ret, nil

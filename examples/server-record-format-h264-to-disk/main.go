@@ -137,10 +137,13 @@ func (sh *serverHandler) OnRecord(ctx *gortsplib.ServerHandlerOnRecordCtx) (*bas
 			return
 		}
 
-		au, err := sh.rtpDec.Decode(pkt)
+		au, ts, err := sh.rtpDec.Decode2(pkt)
 		if err != nil {
 			return
 		}
+
+		// the access unit can belong to a previous RTP timestamp
+		pts += int64(int32(ts - pkt.Timestamp))
 
 		// encode H264 access unit into MPEG-TS
 		sh.mpegtsMuxer.writeH264(au, pts) //nolint:errcheck

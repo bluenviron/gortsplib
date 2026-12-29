@@ -173,3 +173,28 @@ func FuzzDecoder(f *testing.F) {
 		}
 	})
 }
+
+func TestDecodeErrorEmptyContinuation(t *testing.T) {
+	for _, ca := range cases {
+		if len(ca.pkts) < 2 {
+			continue
+		}
+
+		var d rtpac3.Decoder
+		err := d.Init()
+		require.NoError(t, err)
+
+		_, err = d.Decode(ca.pkts[0])
+		if !errors.Is(err, rtpac3.ErrMorePacketsNeeded) {
+			continue
+		}
+
+		empty := ca.pkts[1].Clone()
+		empty.Payload = empty.Payload[:2]
+		_, err = d.Decode(empty)
+		require.EqualError(t, err, "empty fragment")
+		return
+	}
+
+	t.Fatal("no fragmented case found")
+}

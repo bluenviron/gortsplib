@@ -2,6 +2,7 @@ package rtph265
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 
 	"github.com/pion/rtp"
@@ -18,7 +19,7 @@ func randUint32() (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]), nil
+	return binary.BigEndian.Uint32(b[:]), nil
 }
 
 func packetCount(avail, le int) int {
@@ -155,7 +156,9 @@ func (e *Encoder) writeFragmentationUnits(nalu []byte, marker bool) ([]*rtp.Pack
 	le := len(nalu) - 2
 	packetCount := packetCount(avail, le)
 
+	packets := make([]rtp.Packet, packetCount)
 	ret := make([]*rtp.Packet, packetCount)
+	buf := make([]byte, 3*packetCount+le)
 
 	head := nalu[:2]
 	nalu = nalu[2:]
@@ -169,14 +172,15 @@ func (e *Encoder) writeFragmentationUnits(nalu []byte, marker bool) ([]*rtp.Pack
 			end = 1
 		}
 
-		data := make([]byte, 3+le)
+		data := buf[: 3+le : 3+le]
+		buf = buf[3+le:]
 		data[0] = head[0]&0b10000001 | 49<<1
 		data[1] = head[1]
 		data[2] = (start << 7) | (end << 6) | (head[0]>>1)&0b111111
 		copy(data[3:], nalu)
 		nalu = nalu[le:]
 
-		ret[i] = &rtp.Packet{
+		packets[i] = rtp.Packet{
 			Header: rtp.Header{
 				Version:        rtpVersion,
 				PayloadType:    e.PayloadType,
@@ -186,6 +190,7 @@ func (e *Encoder) writeFragmentationUnits(nalu []byte, marker bool) ([]*rtp.Pack
 			},
 			Payload: data,
 		}
+		ret[i] = &packets[i]
 
 		e.sequenceNumber++
 		start = 0
@@ -223,7 +228,7 @@ func (e *Encoder) writeAggregationUnit(nalus [][]byte, marker bool) ([]*rtp.Pack
 		}
 
 		// select lowest layerID & temporalID
-		nalLayerID := ((nalu[0] & 0x01) << 5) | ((nalu[1] >> 3) & 0x1F)
+		nalLayerID := uint8((binary.BigEndian.Uint16(nalu) >> 3) & 0x3F)
 		nalTemporalID := nalu[1] & 0x07
 		if nalLayerID < layerID {
 			layerID = nalLayerID
@@ -234,8 +239,7 @@ func (e *Encoder) writeAggregationUnit(nalus [][]byte, marker bool) ([]*rtp.Pack
 
 		// size
 		naluLen := len(nalu)
-		payload[pos] = uint8(naluLen >> 8)
-		payload[pos+1] = uint8(naluLen)
+		binary.BigEndian.PutUint16(payload[pos:], uint16(naluLen))
 		pos += 2
 
 		// nalu

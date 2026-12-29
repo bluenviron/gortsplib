@@ -10,6 +10,7 @@ import (
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 
+	"github.com/bluenviron/gortsplib/v5/internal/srtpcontext"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
@@ -20,8 +21,8 @@ type serverSessionMedia struct {
 	ss               *ServerSession
 	media            *description.Media
 	localSSRCs       map[uint8]uint32
-	srtpInCtx        *wrappedSRTPContext
-	srtpOutCtx       *wrappedSRTPContext
+	srtpInCtx        *srtpcontext.Context
+	srtpOutCtx       *srtpcontext.Context
 	udpRTPReadPort   int
 	udpRTPWriteAddr  *net.UDPAddr
 	udpRTCPReadPort  int
@@ -77,6 +78,11 @@ func (ssm *serverSessionMedia) initialize() {
 func (ssm *serverSessionMedia) close() {
 	ssm.stop()
 
+	if ssm.ss.setuppedTransport.Protocol == ProtocolUDP {
+		ssm.ss.s.udpRTPListener.removeClient(ssm.ss.author.ipAddr(), ssm.udpRTPReadPort)
+		ssm.ss.s.udpRTCPListener.removeClient(ssm.ss.author.ipAddr(), ssm.udpRTCPReadPort)
+	}
+
 	for _, forma := range ssm.formats {
 		forma.close()
 	}
@@ -88,15 +94,15 @@ func (ssm *serverSessionMedia) start() error {
 		if ssm.ss.setuppedTransport.Protocol == ProtocolUDP {
 			if ssm.ss.state == ServerSessionStatePlay {
 				if ssm.media.IsBackChannel {
-					ssm.ss.s.udpRTPListener.addClient(ssm.ss.author.ip(), ssm.udpRTPReadPort, ssm.readPacketRTPUDPPlay)
+					ssm.ss.s.udpRTPListener.activateClient(ssm.ss.author.ipAddr(), ssm.udpRTPReadPort, ssm.readPacketRTPUDPPlay)
 				}
-				ssm.ss.s.udpRTCPListener.addClient(ssm.ss.author.ip(), ssm.udpRTCPReadPort, ssm.readPacketRTCPUDPPlay)
+				ssm.ss.s.udpRTCPListener.activateClient(ssm.ss.author.ipAddr(), ssm.udpRTCPReadPort, ssm.readPacketRTCPUDPPlay)
 			} else {
 				// open the firewall by sending empty packets to the remote part.
 				buf, _ := (&rtp.Packet{Header: rtp.Header{Version: 2}}).Marshal()
 				if ssm.srtpOutCtx != nil {
 					encr := make([]byte, ssm.ss.s.MaxPacketSize)
-					encr, err := ssm.srtpOutCtx.encryptRTP(encr, buf, nil)
+					encr, err := ssm.srtpOutCtx.EncryptRTP(encr, buf, nil)
 					if err != nil {
 						return err
 					}
@@ -110,7 +116,7 @@ func (ssm *serverSessionMedia) start() error {
 				buf, _ = (&rtcp.ReceiverReport{}).Marshal()
 				if ssm.srtpOutCtx != nil {
 					encr := make([]byte, ssm.ss.s.MaxPacketSize)
-					encr, err = ssm.srtpOutCtx.encryptRTCP(encr, buf, nil)
+					encr, err = ssm.srtpOutCtx.EncryptRTCP(encr, buf, nil)
 					if err != nil {
 						return err
 					}
@@ -121,8 +127,8 @@ func (ssm *serverSessionMedia) start() error {
 					return err
 				}
 
-				ssm.ss.s.udpRTPListener.addClient(ssm.ss.author.ip(), ssm.udpRTPReadPort, ssm.readPacketRTPUDPRecord)
-				ssm.ss.s.udpRTCPListener.addClient(ssm.ss.author.ip(), ssm.udpRTCPReadPort, ssm.readPacketRTCPUDPRecord)
+				ssm.ss.s.udpRTPListener.activateClient(ssm.ss.author.ipAddr(), ssm.udpRTPReadPort, ssm.readPacketRTPUDPRecord)
+				ssm.ss.s.udpRTCPListener.activateClient(ssm.ss.author.ipAddr(), ssm.udpRTCPReadPort, ssm.readPacketRTCPUDPRecord)
 			}
 		}
 	}
@@ -132,8 +138,8 @@ func (ssm *serverSessionMedia) start() error {
 
 func (ssm *serverSessionMedia) stop() {
 	if ssm.ss.setuppedTransport.Protocol == ProtocolUDP {
-		ssm.ss.s.udpRTPListener.removeClient(ssm.ss.author.ip(), ssm.udpRTPReadPort)
-		ssm.ss.s.udpRTCPListener.removeClient(ssm.ss.author.ip(), ssm.udpRTCPReadPort)
+		ssm.ss.s.udpRTPListener.deactivateClient(ssm.ss.author.ipAddr(), ssm.udpRTPReadPort)
+		ssm.ss.s.udpRTCPListener.deactivateClient(ssm.ss.author.ipAddr(), ssm.udpRTCPReadPort)
 	}
 }
 
@@ -183,7 +189,7 @@ func (ssm *serverSessionMedia) findFormatByLocalSSRC(ssrc uint32) *serverSession
 func (ssm *serverSessionMedia) decodeRTP(payload []byte, header *rtp.Header, headerSize int) (*rtp.Packet, error) {
 	if ssm.srtpInCtx != nil {
 		var err error
-		payload, err = ssm.srtpInCtx.decryptRTP(payload, payload, header)
+		payload, err = ssm.srtpInCtx.DecryptRTP(payload, payload, header)
 		if err != nil {
 			return nil, err
 		}
@@ -195,7 +201,7 @@ func (ssm *serverSessionMedia) decodeRTP(payload []byte, header *rtp.Header, hea
 func (ssm *serverSessionMedia) decodeRTCP(payload []byte) ([]rtcp.Packet, error) {
 	if ssm.srtpInCtx != nil {
 		var err error
-		payload, err = ssm.srtpInCtx.decryptRTCP(payload, payload, nil)
+		payload, err = ssm.srtpInCtx.DecryptRTCP(payload, payload, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -258,7 +264,7 @@ func (ssm *serverSessionMedia) readPacketRTCPRecord(payload []byte) bool {
 		return false
 	}
 
-	now := ssm.ss.s.timeNow()
+	now := ssm.ss.s.TimeNow()
 
 	ssm.rtcpPacketsReceived.Add(uint64(len(packets)))
 
@@ -279,7 +285,7 @@ func (ssm *serverSessionMedia) readPacketRTCPRecord(payload []byte) bool {
 func (ssm *serverSessionMedia) readPacketRTPUDPPlay(payload []byte) bool {
 	ssm.bytesReceived.Add(uint64(len(payload)))
 
-	now := ssm.ss.s.timeNow()
+	now := ssm.ss.s.TimeNow()
 	ssm.ss.udpLastPacketTime.Store(now.Unix())
 
 	if len(payload) == (udpMaxPayloadSize + 1) {
@@ -287,13 +293,13 @@ func (ssm *serverSessionMedia) readPacketRTPUDPPlay(payload []byte) bool {
 		return false
 	}
 
-	return ssm.readPacketRTP(payload, ssm.ss.s.timeNow())
+	return ssm.readPacketRTP(payload, ssm.ss.s.TimeNow())
 }
 
 func (ssm *serverSessionMedia) readPacketRTCPUDPPlay(payload []byte) bool {
 	ssm.bytesReceived.Add(uint64(len(payload)))
 
-	now := ssm.ss.s.timeNow()
+	now := ssm.ss.s.TimeNow()
 	ssm.ss.udpLastPacketTime.Store(now.Unix())
 
 	if len(payload) == (udpMaxPayloadSize + 1) {
@@ -307,7 +313,7 @@ func (ssm *serverSessionMedia) readPacketRTCPUDPPlay(payload []byte) bool {
 func (ssm *serverSessionMedia) readPacketRTPUDPRecord(payload []byte) bool {
 	ssm.bytesReceived.Add(uint64(len(payload)))
 
-	now := ssm.ss.s.timeNow()
+	now := ssm.ss.s.TimeNow()
 	ssm.ss.udpLastPacketTime.Store(now.Unix())
 
 	if len(payload) == (udpMaxPayloadSize + 1) {
@@ -315,13 +321,13 @@ func (ssm *serverSessionMedia) readPacketRTPUDPRecord(payload []byte) bool {
 		return false
 	}
 
-	return ssm.readPacketRTP(payload, ssm.ss.s.timeNow())
+	return ssm.readPacketRTP(payload, ssm.ss.s.TimeNow())
 }
 
 func (ssm *serverSessionMedia) readPacketRTCPUDPRecord(payload []byte) bool {
 	ssm.bytesReceived.Add(uint64(len(payload)))
 
-	now := ssm.ss.s.timeNow()
+	now := ssm.ss.s.TimeNow()
 	ssm.ss.udpLastPacketTime.Store(now.Unix())
 
 	if len(payload) == (udpMaxPayloadSize + 1) {
@@ -339,7 +345,7 @@ func (ssm *serverSessionMedia) readPacketRTPTCPPlay(payload []byte) bool {
 
 	ssm.bytesReceived.Add(uint64(len(payload)))
 
-	return ssm.readPacketRTP(payload, ssm.ss.s.timeNow())
+	return ssm.readPacketRTP(payload, ssm.ss.s.TimeNow())
 }
 
 func (ssm *serverSessionMedia) readPacketRTCPTCPPlay(payload []byte) bool {
@@ -356,7 +362,7 @@ func (ssm *serverSessionMedia) readPacketRTCPTCPPlay(payload []byte) bool {
 func (ssm *serverSessionMedia) readPacketRTPTCPRecord(payload []byte) bool {
 	ssm.bytesReceived.Add(uint64(len(payload)))
 
-	return ssm.readPacketRTP(payload, ssm.ss.s.timeNow())
+	return ssm.readPacketRTP(payload, ssm.ss.s.TimeNow())
 }
 
 func (ssm *serverSessionMedia) readPacketRTCPTCPRecord(payload []byte) bool {
@@ -414,7 +420,7 @@ func (ssm *serverSessionMedia) writePacketRTCP(pkt rtcp.Packet) error {
 	var encr []byte
 	if ssm.srtpOutCtx != nil {
 		encr = make([]byte, ssm.ss.s.MaxPacketSize)
-		encr, err = ssm.srtpOutCtx.encryptRTCP(encr, plain, nil)
+		encr, err = ssm.srtpOutCtx.EncryptRTCP(encr, plain, nil)
 		if err != nil {
 			return err
 		}

@@ -3,6 +3,7 @@ package format //nolint:revive
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"strconv"
 	"sync"
@@ -17,9 +18,12 @@ import (
 // Specification: RFC7798
 type H265 struct {
 	PayloadTyp uint8
-	VPS        []byte
-	SPS        []byte
-	PPS        []byte
+
+	// these are either non-empty or nil.
+	VPS []byte
+	SPS []byte
+	PPS []byte
+
 	MaxDONDiff int
 
 	mutex sync.RWMutex
@@ -40,6 +44,10 @@ func (f *H265) unmarshal(ctx *unmarshalContext) error {
 			// some cameras ship parameters with Annex-B prefix
 			f.VPS = bytes.TrimPrefix(f.VPS, []byte{0, 0, 0, 1})
 
+			if len(f.VPS) == 0 {
+				return fmt.Errorf("invalid sprop-vps (%v)", ctx.fmtp)
+			}
+
 		case "sprop-sps":
 			var err error
 			f.SPS, err = base64.StdEncoding.DecodeString(val)
@@ -49,6 +57,10 @@ func (f *H265) unmarshal(ctx *unmarshalContext) error {
 
 			// some cameras ship parameters with Annex-B prefix
 			f.SPS = bytes.TrimPrefix(f.SPS, []byte{0, 0, 0, 1})
+
+			if len(f.SPS) == 0 {
+				return fmt.Errorf("invalid sprop-sps (%v)", ctx.fmtp)
+			}
 
 		case "sprop-pps":
 			var err error
@@ -143,7 +155,7 @@ func (f *H265) PTSEqualsDTS(pkt *rtp.Packet) bool {
 		payload := pkt.Payload[2:]
 
 		for {
-			size := uint16(payload[0])<<8 | uint16(payload[1])
+			size := binary.BigEndian.Uint16(payload)
 			payload = payload[2:]
 
 			if size == 0 || int(size) > len(payload) {

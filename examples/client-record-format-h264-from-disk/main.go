@@ -3,6 +3,7 @@ package main
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -40,7 +41,7 @@ func randUint32() (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]), nil
+	return binary.BigEndian.Uint32(b[:]), nil
 }
 
 func main() {
@@ -109,15 +110,20 @@ func main() {
 			dts = timeDecoder.Decode(dts)
 			pts = timeDecoder.Decode(pts)
 
-			// sleep between access units
-			if firstDTS != nil {
-				timeDrift := time.Duration(dts-*firstDTS)*time.Second/90000 - time.Since(startTime)
-				if timeDrift > 0 {
-					time.Sleep(timeDrift)
-				}
-			} else {
+			// timestamps are not guaranteed to start from zero,
+			// make them relative to the first access unit
+			if firstDTS == nil {
 				startTime = time.Now()
-				firstDTS = &dts
+				first := dts
+				firstDTS = &first
+			}
+			dts -= *firstDTS
+			pts -= *firstDTS
+
+			// sleep between access units
+			timeDrift := time.Duration(dts)*time.Second/90000 - time.Since(startTime)
+			if timeDrift > 0 {
+				time.Sleep(timeDrift)
 			}
 
 			log.Printf("writing access unit with pts=%d dts=%d", pts, dts)

@@ -260,6 +260,14 @@ type ErrServerRTPPacketTooBigUDP = ErrClientRTPPacketTooBigUDP
 // ErrServerRTCPPacketTooBigUDP is an error that can be returned by a server.
 type ErrServerRTCPPacketTooBigUDP = ErrClientRTCPPacketTooBigUDP
 
+// ErrServerMulticastIPUnavailable indicates that a multicast IP could not be reserved.
+type ErrServerMulticastIPUnavailable string
+
+// Error implements the error interface.
+func (e ErrServerMulticastIPUnavailable) Error() string {
+	return string(e)
+}
+
 // ErrServerStreamClosed is an error that can be returned by a server.
 type ErrServerStreamClosed struct{}
 

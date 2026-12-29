@@ -2,6 +2,7 @@ package rtph264
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
@@ -19,7 +20,7 @@ func randUint32() (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]), nil
+	return binary.BigEndian.Uint32(b[:]), nil
 }
 
 func lenAggregated(nalus [][]byte, addNALU []byte) int {
@@ -175,6 +176,10 @@ func (e *Encoder) writeFragmented(nalu []byte, marker bool) ([]*rtp.Packet, erro
 
 	ret := make([]*rtp.Packet, packetCount)
 
+	// allocate all packets and payloads at once
+	packets := make([]rtp.Packet, packetCount)
+	buf := make([]byte, 2*packetCount+le)
+
 	nri := (nalu[0] >> 5) & 0x03
 	typ := nalu[0] & 0x1F
 	nalu = nalu[1:] // remove header
@@ -188,13 +193,15 @@ func (e *Encoder) writeFragmented(nalu []byte, marker bool) ([]*rtp.Packet, erro
 			le = len(nalu)
 		}
 
-		data := make([]byte, 2+le)
+		data := buf[: 2+le : 2+le]
+		buf = buf[2+le:]
 		data[0] = (nri << 5) | uint8(h264.NALUTypeFUA)
 		data[1] = (start << 7) | (end << 6) | typ
 		copy(data[2:], nalu)
 		nalu = nalu[le:]
 
-		ret[i] = &rtp.Packet{
+		ret[i] = &packets[i]
+		*ret[i] = rtp.Packet{
 			Header: rtp.Header{
 				Version:        rtpVersion,
 				PayloadType:    e.PayloadType,
@@ -222,8 +229,7 @@ func (e *Encoder) writeAggregated(nalus [][]byte, marker bool) ([]*rtp.Packet, e
 	for _, nalu := range nalus {
 		// size
 		naluLen := len(nalu)
-		payload[pos] = uint8(naluLen >> 8)
-		payload[pos+1] = uint8(naluLen)
+		binary.BigEndian.PutUint16(payload[pos:], uint16(naluLen))
 		pos += 2
 
 		// nalu

@@ -49,10 +49,10 @@ func (m *serverHTTPTunnel) SetWriteDeadline(t time.Time) error {
 	return m.w.SetWriteDeadline(t)
 }
 
-func newServerHTTPTunnel(r net.Conn, rb *bufio.Reader, w net.Conn) net.Conn {
+func newServerHTTPTunnel(postConn net.Conn, postConnBuf *bufio.Reader, getConn net.Conn) net.Conn {
 	return &serverHTTPTunnel{
-		r:  r,
-		rb: base64streamreader.New(rb),
-		w:  w,
+		r:  postConn,
+		rb: base64streamreader.New(postConnBuf),
+		w:  getConn,
 	}
 }

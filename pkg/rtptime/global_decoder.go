@@ -8,8 +8,6 @@ import (
 	"github.com/pion/rtp"
 )
 
-var timeNow = time.Now
-
 // avoid an int64 overflow and preserve resolution by splitting division into two parts:
 // first add the integer part, then the decimal part.
 func multiplyAndDivide(v, m, d int64) int64 {
@@ -37,6 +35,9 @@ type GlobalDecoderTrack interface {
 
 // GlobalDecoder is a RTP timestamp decoder.
 type GlobalDecoder struct {
+	// TimeNow defaults to time.Now.
+	TimeNow func() time.Time
+
 	mutex             sync.Mutex
 	leadingTrack      GlobalDecoderTrack
 	startSystem       time.Time
@@ -47,6 +48,10 @@ type GlobalDecoder struct {
 
 // Initialize initializes a GlobalDecoder.
 func (d *GlobalDecoder) Initialize() {
+	if d.TimeNow == nil {
+		d.TimeNow = time.Now
+	}
+
 	d.tracks = make(map[GlobalDecoderTrack]*globalDecoderTrackData)
 }
 
@@ -70,7 +75,7 @@ func (d *GlobalDecoder) Decode(
 			return 0, false
 		}
 
-		now := timeNow()
+		now := d.TimeNow()
 
 		if d.leadingTrack == nil {
 			d.leadingTrack = track
@@ -95,7 +100,7 @@ func (d *GlobalDecoder) Decode(
 
 	// update startSystem / startPTS
 	if d.leadingTrack == track && track.PTSEqualsDTS(pkt) {
-		now := timeNow()
+		now := d.TimeNow()
 		d.startSystem = now
 		d.startPTS = pts
 	}

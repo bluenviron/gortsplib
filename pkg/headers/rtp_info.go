@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
+	"github.com/bluenviron/gortsplib/v5/pkg/headers/internal"
 )
 
 // RTPInfoEntry is an entry of a RTP-Info header.
@@ -34,7 +35,7 @@ func (h *RTPInfo) Unmarshal(v base.HeaderValue) error {
 		// remove leading spaces
 		part = strings.TrimLeft(part, " ")
 
-		kvs, err := keyValParse(part, ';')
+		kvs, err := internal.KeyValParse(part, ';')
 		if err != nil {
 			return err
 		}

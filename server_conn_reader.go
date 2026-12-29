@@ -6,12 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"time"
 
+	"github.com/bluenviron/mediacommon/v2/pkg/limitedreader"
 	"github.com/bluenviron/mediacommon/v2/pkg/rewindablereader"
 	"github.com/gorilla/websocket"
 
+	"github.com/bluenviron/gortsplib/v5/internal/wsreadwriter"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/conn"
 	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
@@ -29,6 +32,12 @@ func isWebSocketTunnel(req *http.Request) bool {
 		req.Header.Get("Upgrade") == "websocket" &&
 		req.Header.Get("Sec-WebSocket-Protocol") == "rtsp.onvif.org"
 }
+
+// maximum size of a single RTSP-over-WebSocket message.
+const maxWebSocketMessageSize = 1 * 1024 * 1024
+
+// maximum size of the HTTP request used to detect tunnels.
+const maxTunnelRequestSize = 64 * 1024
 
 var upgrader = websocket.Upgrader{
 	CheckOrigin: func(_ *http.Request) bool {
@@ -87,6 +96,8 @@ func (cr *serverConnReader) runInner() error {
 	var rw io.ReadWriter = cr.sc.bc
 
 	if cr.sc.tunnel == TunnelNone {
+		cr.sc.nconn.SetReadDeadline(time.Now().Add(cr.sc.s.IdleTimeout))
+
 		var err error
 		rw, err = cr.handleTunneling(rw)
 		if err != nil {
@@ -127,12 +138,15 @@ func (cr *serverConnReader) handleTunneling(in io.ReadWriter) (io.ReadWriter, er
 
 	if bytes.Equal(buf, []byte{'G', 'E', 'T', ' '}) ||
 		bytes.Equal(buf, []byte{'P', 'O', 'S', 'T'}) {
-		buf := bufio.NewReader(rr)
+		lr := &limitedreader.Reader{R: rr, N: maxTunnelRequestSize}
+		buf := bufio.NewReader(lr)
 		var req *http.Request
 		req, err = http.ReadRequest(buf)
 		if err != nil {
 			return nil, err
 		}
+
+		lr.N = math.MaxInt64
 
 		switch {
 		case isHTTPTunnel(req):
@@ -156,14 +170,28 @@ func (cr *serverConnReader) handleTunneling(in io.ReadWriter) (io.ReadWriter, er
 				return nil, err
 			}
 
-			cr.sc.httpReadBuf = buf
+			cr.sc.httpBuf = buf
+			cr.sc.httpTunnelID = req.Header.Get("X-Sessioncookie")
+			cr.sc.httpIsPOST = (req.Method == http.MethodPost)
+			cr.sc.chHTTPOK = make(chan struct{})
 
-			err = cr.sc.s.handleHTTPChannel(serverHandleHTTPChannelReq{
-				sc:       cr.sc,
-				write:    (req.Method == http.MethodPost),
-				tunnelID: req.Header.Get("X-Sessioncookie"),
-			})
-			return nil, err
+			cr.sc.s.handleHTTPChannel(cr.sc)
+
+			t := time.NewTimer(5 * time.Second)
+			defer t.Stop()
+
+			select {
+			case <-cr.sc.chHTTPOK:
+			case <-cr.sc.ctx.Done():
+				return nil, fmt.Errorf("terminated")
+			case <-t.C:
+				if cr.sc.httpIsPOST {
+					return nil, fmt.Errorf("did not find a corresponding HTTP GET request")
+				}
+				return nil, fmt.Errorf("did not find a corresponding HTTP POST request")
+			}
+
+			return nil, errHTTPUpgraded
 
 		case isWebSocketTunnel(req):
 			resw := &wsResponseWriter{r: cr.sc.nconn, buf: buf, w: in, req: req}
@@ -174,11 +202,13 @@ func (cr *serverConnReader) handleTunneling(in io.ReadWriter) (io.ReadWriter, er
 				return nil, err
 			}
 
+			wconn.SetReadLimit(maxWebSocketMessageSize)
+
 			cr.sc.propsMutex.Lock()
 			cr.sc.tunnel = TunnelWebSocket
 			cr.sc.propsMutex.Unlock()
 
-			return makeReadWriter(&wsReader{wc: wconn}, &wsWriter{wc: wconn}), nil
+			return &wsreadwriter.ReadWriter{Conn: wconn}, nil
 
 		default:
 			res := http.Response{

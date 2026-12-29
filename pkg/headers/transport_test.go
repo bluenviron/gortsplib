@@ -50,6 +50,18 @@ var casesTransport = []struct {
 		},
 	},
 	{
+		"udp IPv6 multicast play response",
+		base.HeaderValue{`RTP/AVP;multicast;source=[fe80::1];destination=ff02::1234;port=7000-7001`},
+		base.HeaderValue{`RTP/AVP;multicast;source=[fe80::1];destination=ff02::1234;port=7000-7001`},
+		headers.Transport{
+			Protocol:     headers.TransportProtocolUDP,
+			Delivery:     new(headers.TransportDeliveryMulticast),
+			Source2:      new("[fe80::1]"),
+			Destination2: new("ff02::1234"),
+			Ports:        &[2]int{7000, 7001},
+		},
+	},
+	{
 		"tcp play request / response",
 		base.HeaderValue{`RTP/AVP/TCP;interleaved=0-1`},
 		base.HeaderValue{`RTP/AVP/TCP;interleaved=0-1`},

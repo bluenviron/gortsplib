@@ -9,6 +9,7 @@ import (
 	"github.com/pion/rtcp"
 
 	"github.com/bluenviron/gortsplib/v5/internal/asyncprocessor"
+	"github.com/bluenviron/gortsplib/v5/internal/srtpcontext"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
 )
@@ -24,7 +25,7 @@ type serverMulticastWriterMedia struct {
 	ip                 net.IP
 	rtpPort            int
 	rtcpPort           int
-	srtpOutCtx         *wrappedSRTPContext
+	srtpOutCtx         *srtpcontext.Context
 	onListenError      func(ctx context.Context, err error)
 
 	rtpl     *serverUDPListener
@@ -106,7 +107,7 @@ func (smm *serverMulticastWriterMedia) writePacketRTCP(pkt rtcp.Packet) error {
 	var encr []byte
 	if smm.srtpOutCtx != nil {
 		encr = make([]byte, smm.maxPacketSize)
-		encr, err = smm.srtpOutCtx.encryptRTCP(encr, plain, nil)
+		encr, err = smm.srtpOutCtx.EncryptRTCP(encr, plain, nil)
 		if err != nil {
 			return err
 		}

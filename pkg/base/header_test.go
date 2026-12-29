@@ -1,19 +1,22 @@
-package base
+package base_test
 
 import (
 	"bufio"
 	"bytes"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/bluenviron/gortsplib/v5/pkg/base"
 )
 
-var cases = []struct {
+const optionsRequestLine = "OPTIONS * RTSP/1.0\r\n"
+
+var casesHeader = []struct {
 	name   string
 	dec    []byte
 	enc    []byte
-	header Header
+	header base.Header
 }{
 	{
 		"single",
@@ -23,9 +26,9 @@ var cases = []struct {
 		[]byte("Proxy-Require: gzipped-messages\r\n" +
 			"Require: implicit-play\r\n" +
 			"\r\n"),
-		Header{
-			"Require":       HeaderValue{"implicit-play"},
-			"Proxy-Require": HeaderValue{"gzipped-messages"},
+		base.Header{
+			"Require":       {"implicit-play"},
+			"Proxy-Require": {"gzipped-messages"},
 		},
 	},
 	{
@@ -38,8 +41,8 @@ var cases = []struct {
 			"nonce=\"8b84a3b789283a8bea8da7fa7d41f08b\", stale=\"FALSE\"\r\n" +
 			"WWW-Authenticate: Basic realm=\"4419b63f5e51\"\r\n" +
 			"\r\n"),
-		Header{
-			"WWW-Authenticate": HeaderValue{
+		base.Header{
+			"WWW-Authenticate": {
 				`Digest realm="4419b63f5e51", nonce="8b84a3b789283a8bea8da7fa7d41f08b", stale="FALSE"`,
 				`Basic realm="4419b63f5e51"`,
 			},
@@ -51,8 +54,8 @@ var cases = []struct {
 			"\r\n"),
 		[]byte("Testing: \r\n" +
 			"\r\n"),
-		Header{
-			"Testing": HeaderValue{""},
+		base.Header{
+			"Testing": {""},
 		},
 	},
 	{
@@ -61,8 +64,8 @@ var cases = []struct {
 			"\r\n"),
 		[]byte("CSeq: 2\r\n" +
 			"\r\n"),
-		Header{
-			"CSeq": HeaderValue{"2"},
+		base.Header{
+			"CSeq": {"2"},
 		},
 	},
 	{
@@ -71,21 +74,21 @@ var cases = []struct {
 			"\r\n"),
 		[]byte("CSeq: 2\r\n" +
 			"\r\n"),
-		Header{
-			"CSeq": HeaderValue{"2"},
+		base.Header{
+			"CSeq": {"2"},
 		},
 	},
 	{
 		"normalized keys, standard",
 		[]byte("content-type: testing\r\n" +
-			"content-length: value\r\n" +
+			"content-length: 0\r\n" +
 			"\r\n"),
-		[]byte("Content-Length: value\r\n" +
+		[]byte("Content-Length: 0\r\n" +
 			"Content-Type: testing\r\n" +
 			"\r\n"),
-		Header{
-			"Content-Length": HeaderValue{"value"},
-			"Content-Type":   HeaderValue{"testing"},
+		base.Header{
+			"Content-Length": {"0"},
+			"Content-Type":   {"testing"},
 		},
 	},
 	{
@@ -100,53 +103,34 @@ var cases = []struct {
 			"RTP-Info: value\r\n" +
 			"WWW-Authenticate: value\r\n" +
 			"\r\n"),
-		Header{
-			"CSeq":             HeaderValue{"value"},
-			"RTP-Info":         HeaderValue{"value"},
-			"WWW-Authenticate": HeaderValue{"value"},
-			"KeyMgmt":          HeaderValue{"value"},
+		base.Header{
+			"CSeq":             {"value"},
+			"RTP-Info":         {"value"},
+			"WWW-Authenticate": {"value"},
+			"KeyMgmt":          {"value"},
 		},
 	},
 }
 
 func TestHeaderUnmarshal(t *testing.T) {
-	for _, ca := range cases {
+	for _, ca := range casesHeader {
 		t.Run(ca.name, func(t *testing.T) {
-			h := make(Header)
-			err := h.unmarshal(bufio.NewReader(bytes.NewBuffer(ca.dec)))
+			wire := append([]byte(optionsRequestLine), ca.dec...)
+			var req base.Request
+			err := req.Unmarshal(bufio.NewReader(bytes.NewReader(wire)))
 			require.NoError(t, err)
-			require.Equal(t, ca.header, h)
+			require.Equal(t, ca.header, req.Header)
 		})
 	}
 }
 
-func TestHeaderWrite(t *testing.T) {
-	for _, ca := range cases {
+func TestHeaderMarshal(t *testing.T) {
+	for _, ca := range casesHeader {
 		t.Run(ca.name, func(t *testing.T) {
-			buf := ca.header.marshal()
-			require.Equal(t, ca.enc, buf)
+			req := base.Request{Method: base.Options, Header: ca.header}
+			wire, err := req.Marshal()
+			require.NoError(t, err)
+			require.Equal(t, append([]byte(optionsRequestLine), ca.enc...), wire)
 		})
 	}
-}
-
-func FuzzHeaderUnmarshal(f *testing.F) {
-	for _, ca := range cases {
-		f.Add(ca.enc)
-	}
-
-	var str strings.Builder
-	for range 300 {
-		str.WriteString("Key: val\r\n")
-	}
-	f.Add([]byte(str.String()))
-
-	f.Fuzz(func(_ *testing.T, b []byte) {
-		var h Header
-		err := h.unmarshal(bufio.NewReader(bytes.NewBuffer(b)))
-		if err != nil {
-			return
-		}
-
-		h.marshal()
-	})
 }

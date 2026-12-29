@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	gourl "net/url"
 	"slices"
 	"strings"
@@ -27,18 +28,20 @@ func getSessionID(header base.Header) string {
 	return ""
 }
 
-func checkMulticastEnabled(multicastIPRange string, query string) bool {
-	// VLC uses multicast if the SDP contains a multicast address.
-	// therefore, we introduce a special query (vlcmulticast) that allows
-	// to return a SDP that contains a multicast address.
-	if multicastIPRange != "" {
-		if q, err2 := gourl.ParseQuery(query); err2 == nil {
+func multicastIPForDescribe(multicastNet netip.Prefix, query string) netip.Addr {
+	// VLC uses multicast only if the SDP contains a multicast address.
+	// therefore, we introduce a special query (vlcmulticast) that makes
+	// the SDP to contain a multicast address.
+
+	if multicastNet.IsValid() {
+		if q, err := gourl.ParseQuery(query); err == nil {
 			if _, ok := q["vlcmulticast"]; ok {
-				return true
+				return multicastNet.Addr()
 			}
 		}
 	}
-	return false
+
+	return netip.Addr{}
 }
 
 func checkBackChannelsEnabled(header base.Header) bool {
@@ -67,19 +70,21 @@ type ServerConn struct {
 	nconn  net.Conn
 	tunnel Tunnel
 
-	ctx              context.Context
-	ctxCancel        func()
-	propsMutex       sync.RWMutex
-	userData         any
-	remoteAddr       *net.TCPAddr
-	bc               *bytecounter.ByteCounter
-	conn             *conn.Conn
-	session          *ServerSession
-	authNonce        string
-	httpReadBuf      *bufio.Reader
-	httpReadTunnelID string
+	ctx          context.Context
+	ctxCancel    func()
+	propsMutex   sync.RWMutex
+	userData     any
+	remoteAddr   *net.TCPAddr
+	bc           *bytecounter.ByteCounter
+	conn         *conn.Conn
+	session      *ServerSession
+	authNonce    string
+	httpBuf      *bufio.Reader
+	httpTunnelID string
+	httpIsPOST   bool
 
 	// in
+	chHTTPOK        chan struct{}
 	chRequest       chan readReq
 	chReadError     chan error
 	chRemoveSession chan *ServerSession
@@ -196,6 +201,10 @@ func (sc *ServerConn) handleAuthError(req *base.Request, res *base.Response) err
 
 func (sc *ServerConn) ip() net.IP {
 	return sc.remoteAddr.IP
+}
+
+func (sc *ServerConn) ipAddr() netip.Addr {
+	return sc.remoteAddr.AddrPort().Addr()
 }
 
 func (sc *ServerConn) zone() string {
@@ -351,7 +360,7 @@ func (sc *ServerConn) handleRequestInner(req *base.Request) (*base.Response, err
 
 				var desc *description.Session
 				desc, err = stream.descForDescribe(
-					checkMulticastEnabled(sc.s.MulticastIPRange, query),
+					multicastIPForDescribe(sc.s.multicastNet, query),
 					checkBackChannelsEnabled(req.Header),
 				)
 				if err != nil {

@@ -5,11 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg1video"
 	"github.com/pion/rtp"
-)
-
-const (
-	maxFrameSize = 1 * 1024 * 1024
 )
 
 // ErrMorePacketsNeeded is returned when more packets are needed.
@@ -67,6 +64,11 @@ func (d *Decoder) resetFragments() {
 	d.fragmentsSize = 0
 }
 
+func (d *Decoder) resetSliceBuffer() {
+	d.sliceBuffer = nil // do not reuse sliceBuffer to avoid race conditions
+	d.sliceBufferSize = 0
+}
+
 func (d *Decoder) decodeSlice(pkt *rtp.Packet) ([]byte, error) {
 	if len(pkt.Payload) < 4 {
 		d.resetFragments()
@@ -102,6 +104,11 @@ func (d *Decoder) decodeSlice(pkt *rtp.Packet) ([]byte, error) {
 
 	switch {
 	case b == 1 && e == 1:
+		if len(pkt.Payload) == 4 {
+			d.resetFragments()
+			return nil, fmt.Errorf("empty slice")
+		}
+
 		return pkt.Payload[4:], nil
 
 	case b == 1:
@@ -121,6 +128,16 @@ func (d *Decoder) decodeSlice(pkt *rtp.Packet) ([]byte, error) {
 			return nil, fmt.Errorf("discarding frame since a RTP packet is missing")
 		}
 
+		if len(pkt.Payload) == 4 {
+			d.resetFragments()
+			return nil, fmt.Errorf("empty fragment")
+		}
+
+		err := d.checkFrameSize(len(pkt.Payload[4:]))
+		if err != nil {
+			return nil, err
+		}
+
 		d.fragments = append(d.fragments, pkt.Payload[4:])
 		d.fragmentsSize += len(pkt.Payload[4:])
 
@@ -138,11 +155,31 @@ func (d *Decoder) decodeSlice(pkt *rtp.Packet) ([]byte, error) {
 			return nil, fmt.Errorf("discarding frame since a RTP packet is missing")
 		}
 
+		if len(pkt.Payload) == 4 {
+			d.resetFragments()
+			return nil, fmt.Errorf("empty fragment")
+		}
+
+		err := d.checkFrameSize(len(pkt.Payload[4:]))
+		if err != nil {
+			return nil, err
+		}
+
 		d.fragments = append(d.fragments, pkt.Payload[4:])
 		d.fragmentsSize += len(pkt.Payload[4:])
 		d.fragmentNextSeqNum++
 		return nil, ErrMorePacketsNeeded
 	}
+}
+
+func (d *Decoder) checkFrameSize(addSize int) error {
+	newSize := d.sliceBufferSize + d.fragmentsSize + addSize
+	if newSize > mpeg1video.MaxFrameSize {
+		d.resetFragments()
+		d.resetSliceBuffer()
+		return fmt.Errorf("frame size (%d) is too big, maximum is %d", newSize, mpeg1video.MaxFrameSize)
+	}
+	return nil
 }
 
 // Decode decodes frames from a RTP packet.
@@ -155,12 +192,11 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([]byte, error) {
 
 	addSize := len(slice)
 
-	if (d.sliceBufferSize + addSize) > maxFrameSize {
+	if (d.sliceBufferSize + addSize) > mpeg1video.MaxFrameSize {
 		errSize := d.sliceBufferSize + addSize
-		d.sliceBuffer = nil
-		d.sliceBufferSize = 0
+		d.resetSliceBuffer()
 		return nil, fmt.Errorf("frame size (%d) is too big, maximum is %d",
-			errSize, maxFrameSize)
+			errSize, mpeg1video.MaxFrameSize)
 	}
 
 	d.sliceBuffer = append(d.sliceBuffer, slice)
@@ -172,9 +208,7 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([]byte, error) {
 
 	ret := joinFragments(d.sliceBuffer, d.sliceBufferSize)
 
-	// do not reuse sliceBuffer to avoid race conditions
-	d.sliceBuffer = nil
-	d.sliceBufferSize = 0
+	d.resetSliceBuffer()
 
 	err = validateFrame(ret)
 	if err != nil {

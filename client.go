@@ -10,9 +10,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +28,7 @@ import (
 
 	"github.com/bluenviron/gortsplib/v5/internal/asyncprocessor"
 	"github.com/bluenviron/gortsplib/v5/internal/bytecounter"
+	"github.com/bluenviron/gortsplib/v5/internal/srtpcontext"
 	"github.com/bluenviron/gortsplib/v5/pkg/auth"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/conn"
@@ -39,7 +42,14 @@ import (
 )
 
 const (
-	clientUserAgent = "gortsplib"
+	clientUserAgent    = "gortsplib"
+	clientMaxRedirects = 10
+)
+
+var (
+	errClientSetupRetryWithTCP          = errors.New("retry with TCP")
+	errClientSetupRetryWithTCPReconnect = errors.New("retry with TCP and new conn")
+	errClientSetupRetryWithAxisKeyMgmt  = errors.New("retry with Axis key mgmt")
 )
 
 func generateLocalSSRCs(existing []uint32, formats []format.Format) (map[uint8]uint32, error) {
@@ -122,20 +132,31 @@ func isAnyPort(p int) bool {
 	return p == 0 || p == 1
 }
 
+func resolveTransportIP(
+	resolveIPAddr func(network, address string) (*net.IPAddr, error),
+	host string,
+) (net.IP, error) {
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip, nil
+	}
+	addr, err := resolveIPAddr("ip", host)
+	if err != nil {
+		return nil, err
+	}
+	return addr.IP, nil
+}
+
 func sourceToIP(
 	resolveIPAddr func(network, address string) (*net.IPAddr, error),
 	source *string,
 ) (net.IP, error) {
 	if source != nil {
-		ip := net.ParseIP(*source)
-
-		if ip == nil {
-			addr, err := resolveIPAddr("ip", *source)
-			if err != nil {
-				return nil, fmt.Errorf("unable to solve source host: %w", err)
-			}
-
-			ip = addr.IP
+		ip, err := resolveTransportIP(resolveIPAddr, *source)
+		if err != nil {
+			return nil, fmt.Errorf("unable to solve source host: %w", err)
 		}
 
 		if ip != nil &&
@@ -258,7 +279,7 @@ func generateAnnounceData(
 		}
 
 		if secure {
-			am.srtpOutKey = make([]byte, srtpKeyLength)
+			am.srtpOutKey = make([]byte, srtpcontext.KeyLength)
 			_, err := rand.Read(am.srtpOutKey)
 			if err != nil {
 				return nil, err
@@ -296,16 +317,16 @@ func prepareForAnnounce(
 			// create a temporary Context.
 			// Context is needed to extract ROC, but since client has not started streaming,
 			// ROC is always zero, therefore a temporary Context can be used.
-			srtpCtx := &wrappedSRTPContext{
-				key:   announceDataMedia.srtpOutKey,
-				ssrcs: announceDataFormatSSRCs(announceDataMedia.formats),
+			srtpCtx := &srtpcontext.Context{
+				Key:   announceDataMedia.srtpOutKey,
+				SSRCs: announceDataFormatSSRCs(announceDataMedia.formats),
 			}
-			err := srtpCtx.initialize()
+			err := srtpCtx.Initialize()
 			if err != nil {
 				return err
 			}
 
-			mikeyMsg, err := contextToMikey(srtpCtx)
+			mikeyMsg, err := srtpCtx.ToMIKEY()
 			if err != nil {
 				return err
 			}
@@ -335,14 +356,22 @@ func supportsGetParameter(header base.Header) bool {
 
 func interfaceOfConn(c net.Conn) (*net.Interface, error) {
 	var localIP net.IP
+	var zone string
 
 	switch addr := c.LocalAddr().(type) {
 	case *net.TCPAddr:
-		localIP = addr.IP
+		localIP, zone = addr.IP, addr.Zone
 	case *net.UDPAddr:
-		localIP = addr.IP
+		localIP, zone = addr.IP, addr.Zone
 	default:
 		return nil, fmt.Errorf("unknown connection type: %T", c.LocalAddr())
+	}
+
+	if zone != "" {
+		if index, err := strconv.Atoi(zone); err == nil {
+			return net.InterfaceByIndex(index)
+		}
+		return net.InterfaceByName(zone)
 	}
 
 	interfaces, err := net.Interfaces()
@@ -459,6 +488,9 @@ type ClientOnRequestFunc func(*base.Request)
 // ClientOnResponseFunc is the prototype of Client.OnResponse.
 type ClientOnResponseFunc func(*base.Response)
 
+// ClientOnHTTPRequestFunc is the prototype of Client.OnHTTPRequest.
+type ClientOnHTTPRequestFunc func(*http.Request)
+
 // ClientOnTransportSwitchFunc is the prototype of Client.OnTransportSwitch.
 type ClientOnTransportSwitchFunc func(err error)
 
@@ -542,6 +574,15 @@ type Client struct {
 	// Range of ports used as source port in outbound UDP packets.
 	// It defaults to [10000, 65535].
 	UDPSourcePortRange [2]uint16
+	// authentication methods that the client is allowed to use.
+	// It defaults to all methods.
+	AllowedAuthMethods []auth.Method
+	// period of RTCP sender reports.
+	// It defaults to 10 seconds.
+	SenderReportPeriod time.Duration
+	// period of RTCP receiver reports.
+	// It defaults to 5 seconds.
+	ReceiverReportPeriod time.Duration
 
 	//
 	// System functions (all optional)
@@ -559,6 +600,9 @@ type Client struct {
 	// When nil, DialContext and tls.Client are used in its place.
 	// It defaults to nil.
 	DialTLSContext func(ctx context.Context, network string, addr string) (net.Conn, error)
+	// function used to get the current time.
+	// It defaults to time.Now.
+	TimeNow func() time.Time
 
 	//
 	// Callbacks (all optional)
@@ -571,6 +615,9 @@ type Client struct {
 	OnServerRequest ClientOnRequestFunc
 	// called when sending a response to the server.
 	OnServerResponse ClientOnResponseFunc
+	// called when sending a HTTP request to open a tunnel.
+	// It can be used to change the request.
+	OnHTTPRequest ClientOnHTTPRequestFunc
 	// called when the transport protocol changes.
 	OnTransportSwitch ClientOnTransportSwitchFunc
 	// called when the client detects lost packets.
@@ -582,10 +629,7 @@ type Client struct {
 	// private
 	//
 
-	timeNow              func() time.Time
-	senderReportPeriod   time.Duration
-	receiverReportPeriod time.Duration
-	checkTimeoutPeriod   time.Duration
+	checkTimeoutPeriod time.Duration
 
 	ctx                   context.Context
 	ctxCancel             func()
@@ -602,6 +646,7 @@ type Client struct {
 	lastDescribeDesc      *description.Session
 	baseURL               *base.URL
 	announceData          map[*description.Media]*clientAnnounceDataMedia // record
+	pendingTCPProfile     *headers.TransportProfile
 	setuppedTransport     *SessionTransport
 	axisClientManagedKeys bool
 	backChannelSetupped   bool
@@ -671,6 +716,13 @@ func (c *Client) Start() error {
 	if c.UDPSourcePortRange == [2]uint16{0, 0} {
 		c.UDPSourcePortRange = [2]uint16{10000, 65535}
 	}
+	if c.SenderReportPeriod == 0 {
+		c.SenderReportPeriod = 10 * time.Second
+	}
+	if c.ReceiverReportPeriod == 0 {
+		// some cameras require a maximum of 5secs between keepalives
+		c.ReceiverReportPeriod = 5 * time.Second
+	}
 
 	// system functions
 	if c.DialContext == nil {
@@ -681,6 +733,9 @@ func (c *Client) Start() error {
 	}
 	if c.ResolveIPAddr == nil {
 		c.ResolveIPAddr = net.ResolveIPAddr
+	}
+	if c.TimeNow == nil {
+		c.TimeNow = time.Now
 	}
 
 	// callbacks
@@ -694,6 +749,10 @@ func (c *Client) Start() error {
 	}
 	if c.OnServerRequest == nil {
 		c.OnServerRequest = func(*base.Request) {
+		}
+	}
+	if c.OnHTTPRequest == nil {
+		c.OnHTTPRequest = func(*http.Request) {
 		}
 	}
 	if c.OnServerResponse == nil {
@@ -724,16 +783,6 @@ func (c *Client) Start() error {
 	}
 
 	// private
-	if c.timeNow == nil {
-		c.timeNow = time.Now
-	}
-	if c.senderReportPeriod == 0 {
-		c.senderReportPeriod = 10 * time.Second
-	}
-	if c.receiverReportPeriod == 0 {
-		// some cameras require a maximum of 5secs between keepalives
-		c.receiverReportPeriod = 5 * time.Second
-	}
 	if c.checkTimeoutPeriod == 0 {
 		c.checkTimeoutPeriod = 1 * time.Second
 	}
@@ -1051,6 +1100,7 @@ func (c *Client) reset() {
 	c.optionsSent = false
 	c.useGetParameter = false
 	c.baseURL = nil
+	c.pendingTCPProfile = nil
 	c.setuppedTransport = nil
 	c.backChannelSetupped = false
 	c.stdChannelSetupped = false
@@ -1082,19 +1132,10 @@ func (c *Client) trySwitchingProtocol() error {
 
 	c.reset()
 
-	c.setuppedTransport = &SessionTransport{
-		Protocol: ProtocolTCP,
-		Profile:  prevProfile,
-	}
-
-	// some Hikvision cameras require a describe before a setup
-	_, _, err := c.doDescribe(c.lastDescribeURL)
-	if err != nil {
-		return err
-	}
+	c.pendingTCPProfile = &prevProfile
 
 	for i, cm := range prevMedias {
-		_, err = c.doSetup(prevBaseURL, cm.media, 0, 0)
+		_, err := c.doSetup(prevBaseURL, cm.media, 0, 0)
 		if err != nil {
 			return err
 		}
@@ -1105,12 +1146,8 @@ func (c *Client) trySwitchingProtocol() error {
 		}
 	}
 
-	_, err = c.doPlay(c.lastRange)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	_, err := c.doPlay(c.lastRange)
+	return err
 }
 
 func (c *Client) startTransportRoutines() {
@@ -1207,6 +1244,10 @@ func (c *Client) connOpen(u *base.URL) error {
 		return liberrors.ErrClientUnsupportedScheme{Scheme: c.Scheme}
 	}
 
+	if (&base.URL{Host: c.Host}).Hostname() == "" {
+		return fmt.Errorf("missing hostname")
+	}
+
 	dialCtx, dialCtxCancel := context.WithTimeout(c.ctx, c.ReadTimeout)
 	defer dialCtxCancel()
 
@@ -1221,7 +1262,7 @@ func (c *Client) connOpen(u *base.URL) error {
 	case TunnelHTTP:
 		var err error
 		nconn, err = newClientTunnelHTTP(dialCtx, addr, (c.Scheme == schemeRTSPS),
-			c.TLSConfig, c.DialContext, c.DialTLSContext, u)
+			c.TLSConfig, c.DialContext, c.DialTLSContext, u, c.OnHTTPRequest)
 		if err != nil {
 			return err
 		}
@@ -1229,7 +1270,7 @@ func (c *Client) connOpen(u *base.URL) error {
 	case TunnelWebSocket:
 		var err error
 		nconn, err = newClientTunnelWebSocket(dialCtx, addr, (c.Scheme == schemeRTSPS),
-			c.TLSConfig, c.DialContext, c.DialTLSContext)
+			c.TLSConfig, c.DialContext, c.DialTLSContext, u, c.OnHTTPRequest)
 		if err != nil {
 			return err
 		}
@@ -1368,9 +1409,10 @@ func (c *Client) do(req *base.Request, skipResponse bool) (*base.Response, error
 		user := req.URL.User.Username()
 
 		sender := &auth.Sender{
-			WWWAuth: res.Header["WWW-Authenticate"],
-			User:    user,
-			Pass:    pass,
+			WWWAuth:        res.Header["WWW-Authenticate"],
+			User:           user,
+			Pass:           pass,
+			AllowedMethods: c.AllowedAuthMethods,
 		}
 		err = sender.Initialize()
 		if err != nil {
@@ -1400,7 +1442,7 @@ func (c *Client) atLeastOneUDPPacketHasBeenReceived() bool {
 }
 
 func (c *Client) isInUDPTimeout() bool {
-	now := c.timeNow()
+	now := c.TimeNow()
 	for _, ct := range c.setuppedMedias {
 		lft := time.Unix(ct.udpRTPListener.lastPacketTime.Load(), 0)
 		if now.Sub(lft) < c.ReadTimeout {
@@ -1416,7 +1458,7 @@ func (c *Client) isInUDPTimeout() bool {
 }
 
 func (c *Client) isInTCPTimeout() bool {
-	now := c.timeNow()
+	now := c.TimeNow()
 	lft := time.Unix(c.tcpLastInboundTime.Load(), 0)
 	return now.Sub(lft) >= c.ReadTimeout
 }
@@ -1520,56 +1562,66 @@ func (c *Client) doDescribe(u *base.URL) (*description.Session, *base.Response, 
 		return nil, nil, err
 	}
 
-	err = c.connOpen(u)
-	if err != nil {
-		return nil, nil, err
-	}
+	originalScheme, originalHost := c.Scheme, c.Host
+	var res *base.Response
 
-	header := base.Header{
-		"Accept": base.HeaderValue{"application/sdp"},
-	}
-
-	if c.RequestBackChannels {
-		header["Require"] = base.HeaderValue{"www.onvif.org/ver20/backchannel"}
-	}
-
-	res, err := c.do(&base.Request{
-		Method: base.Describe,
-		URL:    u,
-		Header: header,
-	}, false)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	if res.StatusCode != base.StatusOK {
-		// redirect
-		if res.StatusCode >= base.StatusMovedPermanently &&
-			res.StatusCode <= base.StatusUseProxy &&
-			len(res.Header["Location"]) == 1 {
-			c.reset()
-
-			var ru *base.URL
-			ru, err = base.ParseURL(res.Header["Location"][0])
-			if err != nil {
-				return nil, nil, err
-			}
-
-			if c.Scheme == schemeRTSPS && ru.Scheme != schemeRTSPS {
-				return nil, nil, fmt.Errorf("connection cannot be downgraded from RTSPS to RTSP")
-			}
-
-			if u.User != nil {
-				ru.User = u.User
-			}
-
-			c.Scheme = ru.Scheme
-			c.Host = ru.Host
-
-			return c.doDescribe(ru)
+	for redirects := 0; ; redirects++ {
+		err = c.connOpen(u)
+		if err != nil {
+			return nil, nil, err
 		}
 
-		return nil, res, liberrors.ErrClientBadStatusCode{Code: res.StatusCode, Message: res.StatusMessage}
+		header := base.Header{
+			"Accept": base.HeaderValue{"application/sdp"},
+		}
+
+		if c.RequestBackChannels {
+			header["Require"] = base.HeaderValue{"www.onvif.org/ver20/backchannel"}
+		}
+
+		res, err = c.do(&base.Request{
+			Method: base.Describe,
+			URL:    u,
+			Header: header,
+		}, false)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		if res.StatusCode == base.StatusOK {
+			break
+		}
+
+		if res.StatusCode < base.StatusMovedPermanently ||
+			res.StatusCode > base.StatusUseProxy ||
+			len(res.Header["Location"]) != 1 {
+			return nil, res, liberrors.ErrClientBadStatusCode{Code: res.StatusCode, Message: res.StatusMessage}
+		}
+
+		c.reset()
+
+		if redirects == clientMaxRedirects {
+			c.Scheme, c.Host = originalScheme, originalHost
+			return nil, res, fmt.Errorf("too many DESCRIBE redirects")
+		}
+
+		var ru *base.URL
+		ru, err = base.ParseURL(res.Header["Location"][0])
+		if err != nil {
+			return nil, nil, err
+		}
+
+		if c.Scheme == schemeRTSPS && ru.Scheme != schemeRTSPS {
+			return nil, nil, fmt.Errorf("connection cannot be downgraded from RTSPS to RTSP")
+		}
+
+		if u.User != nil {
+			ru.User = u.User
+		}
+
+		c.Scheme = ru.Scheme
+		c.Host = ru.Host
+		u = ru
 	}
 
 	ct, ok := res.Header["Content-Type"]
@@ -1712,6 +1764,35 @@ func (c *Client) doSetup(
 	rtpPort int,
 	rtcpPort int,
 ) (*base.Response, error) {
+	for {
+		res, err := c.doSetupAttempt(baseURL, medi, rtpPort, rtcpPort)
+
+		switch {
+		case errors.Is(err, errClientSetupRetryWithTCP):
+			c.OnTransportSwitch(liberrors.ErrClientSwitchToTCPDueToServer{})
+
+		case errors.Is(err, errClientSetupRetryWithTCPReconnect):
+			c.OnTransportSwitch(liberrors.ErrClientSwitchToTCPDueToServer{})
+
+			profile := c.pendingTCPProfile
+			c.baseURL = baseURL
+			c.reset()
+			c.pendingTCPProfile = profile
+
+		case errors.Is(err, errClientSetupRetryWithAxisKeyMgmt):
+
+		default:
+			return res, err
+		}
+	}
+}
+
+func (c *Client) doSetupAttempt(
+	baseURL *base.URL,
+	medi *description.Media,
+	rtpPort int,
+	rtcpPort int,
+) (*base.Response, error) {
 	err := c.checkState(map[clientState]struct{}{
 		clientStateInitial:   {},
 		clientStatePrePlay:   {},
@@ -1719,6 +1800,17 @@ func (c *Client) doSetup(
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	// Some Hikvision cameras require a DESCRIBE before SETUP on a new connection.
+	if c.pendingTCPProfile != nil && c.nconn == nil && c.lastDescribeURL != nil {
+		profile := c.pendingTCPProfile
+		_, _, err = c.doDescribe(c.lastDescribeURL)
+		// Keep the fallback if DESCRIBE reset the connection while following a redirect.
+		c.pendingTCPProfile = profile
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	err = c.connOpen(baseURL)
@@ -1739,11 +1831,16 @@ func (c *Client) doSetup(
 
 	var protocol Protocol
 
-	// use protocol and secure flag from previous SETUP calls
-	if c.setuppedTransport != nil {
+	switch {
+	case c.setuppedTransport != nil: // use protocol and profile from previous successful SETUP calls
 		protocol = c.setuppedTransport.Protocol
 		th.Profile = c.setuppedTransport.Profile
-	} else {
+
+	case c.pendingTCPProfile != nil: // use TCP and profile from previous unsuccessful SETUP call
+		protocol = ProtocolTCP
+		th.Profile = *c.pendingTCPProfile
+
+	default:
 		// pick protocol
 		switch {
 		case c.Protocol != nil:
@@ -1792,8 +1889,8 @@ func (c *Client) doSetup(
 	var udpRTPListener *clientUDPListener
 	var udpRTCPListener *clientUDPListener
 	var tcpChannel int
-	var srtpInCtx *wrappedSRTPContext
-	var srtpOutCtx *wrappedSRTPContext
+	var srtpInCtx *srtpcontext.Context
+	var srtpOutCtx *srtpcontext.Context
 
 	defer func() {
 		if udpRTPListener != nil {
@@ -1874,7 +1971,7 @@ func (c *Client) doSetup(
 		if c.state == clientStatePreRecord {
 			srtpOutKey = c.announceData[medi].srtpOutKey
 		} else {
-			srtpOutKey = make([]byte, srtpKeyLength)
+			srtpOutKey = make([]byte, srtpcontext.KeyLength)
 			_, err = rand.Read(srtpOutKey)
 			if err != nil {
 				return nil, err
@@ -1884,25 +1981,25 @@ func (c *Client) doSetup(
 		var srtpOutMki []byte
 
 		if c.axisClientManagedKeys {
-			srtpOutMki = make([]byte, mkiLength)
+			srtpOutMki = make([]byte, srtpcontext.MKILength)
 			_, err = rand.Read(srtpOutMki)
 			if err != nil {
 				return nil, err
 			}
 		}
 
-		srtpOutCtx = &wrappedSRTPContext{
-			key:   srtpOutKey,
-			mki:   srtpOutMki,
-			ssrcs: ssrcsMapToList(localSSRCs),
+		srtpOutCtx = &srtpcontext.Context{
+			Key:   srtpOutKey,
+			MKI:   srtpOutMki,
+			SSRCs: ssrcsMapToList(localSSRCs),
 		}
-		err = srtpOutCtx.initialize()
+		err = srtpOutCtx.Initialize()
 		if err != nil {
 			return nil, err
 		}
 
 		var mikeyMsg *mikey.Message
-		mikeyMsg, err = contextToMikey(srtpOutCtx)
+		mikeyMsg, err = srtpOutCtx.ToMIKEY()
 		if err != nil {
 			return nil, err
 		}
@@ -1928,25 +2025,19 @@ func (c *Client) doSetup(
 		return nil, err
 	}
 
-	if res.StatusCode != base.StatusOK {
-		// switch transport automatically
-		if res.StatusCode == base.StatusUnsupportedTransport &&
-			c.setuppedTransport == nil &&
-			c.Protocol == nil {
-			c.OnTransportSwitch(liberrors.ErrClientSwitchToTCPDueToServer{})
-			c.setuppedTransport = &SessionTransport{
-				Protocol: ProtocolTCP,
-				Profile:  th.Profile,
-			}
+	canSwitchToTCP := c.pendingTCPProfile == nil && c.setuppedTransport == nil && c.Protocol == nil
 
-			return c.doSetup(baseURL, medi, 0, 0)
+	if res.StatusCode != base.StatusOK {
+		if res.StatusCode == base.StatusUnsupportedTransport && canSwitchToTCP {
+			c.pendingTCPProfile = &th.Profile
+			return nil, errClientSetupRetryWithTCP
 		}
 
 		if res.StatusCode == base.StatusKeyManagementFailure &&
 			strings.ToLower(res.StatusMessage) == "key management failure" &&
 			!c.axisClientManagedKeys {
 			c.axisClientManagedKeys = true
-			return c.doSetup(baseURL, medi, rtpPort, rtcpPort)
+			return nil, errClientSetupRetryWithAxisKeyMgmt
 		}
 
 		return nil, liberrors.ErrClientBadStatusCode{Code: res.StatusCode, Message: res.StatusMessage}
@@ -1958,33 +2049,13 @@ func (c *Client) doSetup(
 		return nil, liberrors.ErrClientTransportHeaderInvalid{Err: err}
 	}
 
-	switch protocol {
-	case ProtocolUDP, ProtocolUDPMulticast:
-		if thRes.Protocol == headers.TransportProtocolTCP {
-			// switch transport automatically
-			if c.setuppedTransport == nil && c.Protocol == nil {
-				c.OnTransportSwitch(liberrors.ErrClientSwitchToTCPDueToServer{})
-
-				c.baseURL = baseURL
-
-				c.reset()
-
-				c.setuppedTransport = &SessionTransport{
-					Protocol: ProtocolTCP,
-					Profile:  th.Profile,
-				}
-
-				// some Hikvision cameras require a describe before a setup
-				_, _, err = c.doDescribe(c.lastDescribeURL)
-				if err != nil {
-					return nil, err
-				}
-
-				return c.doSetup(baseURL, medi, 0, 0)
-			}
-
-			return nil, liberrors.ErrClientServerRequestedTCP{}
+	if (protocol == ProtocolUDP || protocol == ProtocolUDPMulticast) && thRes.Protocol == headers.TransportProtocolTCP {
+		if canSwitchToTCP {
+			c.pendingTCPProfile = &th.Profile
+			return nil, errClientSetupRetryWithTCPReconnect
 		}
+
+		return nil, liberrors.ErrClientServerRequestedTCP{}
 	}
 
 	switch protocol {
@@ -2048,19 +2119,24 @@ func (c *Client) doSetup(
 			remoteIP = c.nconn.RemoteAddr().(*net.TCPAddr).IP
 		}
 
-		var destIP net.IP
 		if thRes.Destination2 == nil {
 			return nil, liberrors.ErrClientTransportHeaderNoDestination{}
 		}
-		if ip := net.ParseIP(*thRes.Destination2); ip != nil {
-			destIP = ip
-		} else {
-			var addr *net.IPAddr
-			addr, err = c.ResolveIPAddr("ip", *thRes.Destination2)
-			if err != nil {
-				return nil, fmt.Errorf("unable to solve destination host: %w", err)
+
+		var destIP net.IP
+		destIP, err = resolveTransportIP(c.ResolveIPAddr, *thRes.Destination2)
+		if err != nil {
+			return nil, fmt.Errorf("unable to solve destination host: %w", err)
+		}
+
+		if !destIP.IsMulticast() {
+			return nil, liberrors.ErrClientTransportHeaderInvalid{Err: fmt.Errorf("destination is not a multicast address")}
+		}
+
+		if (destIP.To4() == nil) != (remoteIP.To4() == nil) {
+			return nil, liberrors.ErrClientTransportHeaderInvalid{
+				Err: fmt.Errorf("source and destination use different IP versions"),
 			}
-			destIP = addr.IP
 		}
 
 		if thRes.Ports == nil {
@@ -2090,12 +2166,20 @@ func (c *Client) doSetup(
 			IP:   remoteIP,
 			Port: thRes.Ports[0],
 		}
+		if remoteIP.IsLinkLocalUnicast() && remoteIP.To4() == nil {
+			udpRTPListener.writeAddr.Zone = intf.Name
+		}
 
 		udpRTCPListener.readIP = remoteIP
 		udpRTCPListener.readPort = thRes.Ports[1]
 		udpRTCPListener.writeAddr = &net.UDPAddr{
 			IP:   remoteIP,
 			Port: thRes.Ports[1],
+		}
+		if destIP.To4() == nil {
+			// IPv6 multicast feedback goes to the group on the joined interface.
+			udpRTCPListener.writeAddr.IP = destIP
+			udpRTCPListener.writeAddr.Zone = intf.Name
 		}
 
 	case ProtocolTCP:
@@ -2160,11 +2244,11 @@ func (c *Client) doSetup(
 		// - session SDP attributes (MIKEY)
 		switch {
 		case c.axisClientManagedKeys && isSecure(th.Profile):
-			srtpInCtx = &wrappedSRTPContext{
-				key: srtpOutCtx.key,
-				mki: srtpOutCtx.mki,
+			srtpInCtx = &srtpcontext.Context{
+				Key: srtpOutCtx.Key,
+				MKI: srtpOutCtx.MKI,
 			}
-			err = srtpInCtx.initialize()
+			err = srtpInCtx.Initialize()
 			if err != nil {
 				return nil, err
 			}
@@ -2176,25 +2260,29 @@ func (c *Client) doSetup(
 				return nil, err
 			}
 
-			srtpInCtx, err = mikeyToContext(keyMgmt.MikeyMessage)
+			srtpInCtx = &srtpcontext.Context{}
+			err = srtpInCtx.FromMIKEY(keyMgmt.MikeyMessage)
 			if err != nil {
 				return nil, err
 			}
 
 		case medi.KeyMgmtMikey != nil:
-			srtpInCtx, err = mikeyToContext(medi.KeyMgmtMikey)
+			srtpInCtx = &srtpcontext.Context{}
+			err = srtpInCtx.FromMIKEY(medi.KeyMgmtMikey)
 			if err != nil {
 				return nil, err
 			}
 
 		case medi.KeyMgmtSDES != nil:
-			srtpInCtx, err = sdesToContext(medi.KeyMgmtSDES)
+			srtpInCtx = &srtpcontext.Context{}
+			err = srtpInCtx.FromSDES(medi.KeyMgmtSDES)
 			if err != nil {
 				return nil, err
 			}
 
-		case c.lastDescribeDesc.KeyMgmtMikey != nil:
-			srtpInCtx, err = mikeyToContext(c.lastDescribeDesc.KeyMgmtMikey)
+		case c.lastDescribeDesc != nil && c.lastDescribeDesc.KeyMgmtMikey != nil:
+			srtpInCtx = &srtpcontext.Context{}
+			err = srtpInCtx.FromMIKEY(c.lastDescribeDesc.KeyMgmtMikey)
 			if err != nil {
 				return nil, err
 			}
@@ -2228,6 +2316,7 @@ func (c *Client) doSetup(
 	c.setuppedMedias[medi] = cm
 
 	c.baseURL = baseURL
+	c.pendingTCPProfile = nil
 	c.setuppedTransport = &SessionTransport{
 		Protocol: protocol,
 		Profile:  th.Profile,
@@ -2340,7 +2429,7 @@ func (c *Client) doPlay(ra *headers.Range) (*base.Response, error) {
 				buf, _ := (&rtp.Packet{Header: rtp.Header{Version: 2}}).Marshal()
 				if cm.srtpOutCtx != nil {
 					encr := make([]byte, cm.c.MaxPacketSize)
-					encr, err = cm.srtpOutCtx.encryptRTP(encr, buf, nil)
+					encr, err = cm.srtpOutCtx.EncryptRTP(encr, buf, nil)
 					if err != nil {
 						return nil, err
 					}
@@ -2354,7 +2443,7 @@ func (c *Client) doPlay(ra *headers.Range) (*base.Response, error) {
 				buf, _ = (&rtcp.ReceiverReport{}).Marshal()
 				if cm.srtpOutCtx != nil {
 					encr := make([]byte, cm.c.MaxPacketSize)
-					encr, err = cm.srtpOutCtx.encryptRTCP(encr, buf, nil)
+					encr, err = cm.srtpOutCtx.EncryptRTCP(encr, buf, nil)
 					if err != nil {
 						return nil, err
 					}
@@ -2553,7 +2642,7 @@ func (c *Client) OnPacketRTCP(medi *description.Media, cb OnPacketRTCPFunc) {
 
 // WritePacketRTP writes a RTP packet to the server.
 func (c *Client) WritePacketRTP(medi *description.Media, pkt *rtp.Packet) error {
-	return c.WritePacketRTPWithNTP(medi, pkt, c.timeNow())
+	return c.WritePacketRTPWithNTP(medi, pkt, c.TimeNow())
 }
 
 // WritePacketRTPWithNTP writes a RTP packet to the server.

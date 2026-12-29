@@ -59,6 +59,12 @@ func (d *Decoder) resetFragments() {
 	d.fragmentsSize = 0
 }
 
+func (d *Decoder) resetFrameBuffer() {
+	d.frameBuffer = nil // do not reuse frameBuffer to avoid race conditions
+	d.frameBufferLen = 0
+	d.frameBufferSize = 0
+}
+
 func (d *Decoder) decodeOBUs(pkt *rtp.Packet) ([][]byte, error) {
 	if len(pkt.Payload) < 2 {
 		return nil, fmt.Errorf("invalid payload size")
@@ -118,9 +124,10 @@ func (d *Decoder) decodeOBUs(pkt *rtp.Packet) ([][]byte, error) {
 
 		d.fragmentsSize += len(obus[0])
 
-		if d.fragmentsSize > av1.MaxTemporalUnitSize {
-			errSize := d.fragmentsSize
+		if d.frameBufferSize+d.fragmentsSize > av1.MaxTemporalUnitSize {
+			errSize := d.frameBufferSize + d.fragmentsSize
 			d.resetFragments()
+			d.resetFrameBuffer()
 			return nil, fmt.Errorf("temporal unit size (%d) is too big, maximum is %d",
 				errSize, av1.MaxTemporalUnitSize)
 		}
@@ -135,6 +142,7 @@ func (d *Decoder) decodeOBUs(pkt *rtp.Packet) ([][]byte, error) {
 		obus[0] = joinFragments(d.fragments, d.fragmentsSize)
 		d.resetFragments()
 	} else {
+		d.resetFragments()
 		d.firstPacketReceived = true
 	}
 
@@ -166,9 +174,7 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([][]byte, error) {
 
 	if (d.frameBufferLen + l) > av1.MaxOBUsPerTemporalUnit {
 		errCount := d.frameBufferLen + l
-		d.frameBuffer = nil
-		d.frameBufferLen = 0
-		d.frameBufferSize = 0
+		d.resetFrameBuffer()
 		return nil, fmt.Errorf("OBU count (%d) exceeds maximum allowed (%d)",
 			errCount, av1.MaxOBUsPerTemporalUnit)
 	}
@@ -177,11 +183,9 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([][]byte, error) {
 
 	if (d.frameBufferSize + addSize) > av1.MaxTemporalUnitSize {
 		errSize := d.frameBufferSize + addSize
-		d.frameBuffer = nil
-		d.frameBufferLen = 0
-		d.frameBufferSize = 0
+		d.resetFrameBuffer()
 		return nil, fmt.Errorf("temporal unit size (%d) is too big, maximum is %d",
-			errSize, av1.MaxOBUsPerTemporalUnit)
+			errSize, av1.MaxTemporalUnitSize)
 	}
 
 	d.frameBuffer = append(d.frameBuffer, obus...)
@@ -194,10 +198,7 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([][]byte, error) {
 
 	ret := d.frameBuffer
 
-	// do not reuse frameBuffer to avoid race conditions
-	d.frameBuffer = nil
-	d.frameBufferLen = 0
-	d.frameBufferSize = 0
+	d.resetFrameBuffer()
 
 	return ret, nil
 }

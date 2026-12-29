@@ -3,6 +3,7 @@ package format //nolint:revive
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"strconv"
@@ -18,9 +19,12 @@ import (
 // H264 is the RTP format for the H264 codec.
 // Specification: RFC6184
 type H264 struct {
-	PayloadTyp        uint8
-	SPS               []byte
-	PPS               []byte
+	PayloadTyp uint8
+
+	// these are either non-empty or nil.
+	SPS []byte
+	PPS []byte
+
 	PacketizationMode int
 
 	mutex sync.RWMutex
@@ -49,6 +53,10 @@ func (f *H264) unmarshal(ctx *unmarshalContext) error {
 
 				// some cameras ship parameters with Annex-B prefix
 				pps = bytes.TrimPrefix(pps, []byte{0, 0, 0, 1})
+
+				if len(sps) == 0 || len(pps) == 0 {
+					return fmt.Errorf("invalid sprop-parameter-sets (%v)", val)
+				}
 
 				f.SPS = sps
 				f.PPS = pps
@@ -137,7 +145,7 @@ func (f *H264) PTSEqualsDTS(pkt *rtp.Packet) bool {
 				return false
 			}
 
-			size := uint16(payload[0])<<8 | uint16(payload[1])
+			size := binary.BigEndian.Uint16(payload)
 			payload = payload[2:]
 
 			if size == 0 || int(size) > len(payload) {

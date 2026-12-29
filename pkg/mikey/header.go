@@ -1,6 +1,9 @@
 package mikey
 
-import "fmt"
+import (
+	"encoding/binary"
+	"fmt"
+)
 
 func boolToUint8(v bool) uint8 {
 	if v {
@@ -78,7 +81,7 @@ func (h *Header) unmarshal(buf []byte) (int, payloadType, error) {
 		return 0, 0, fmt.Errorf("unsupported PRFFunc: %v", h.PRFFunc)
 	}
 
-	h.CSBID = uint32(buf[n])<<24 | uint32(buf[n+1])<<16 | uint32(buf[n+2])<<8 | uint32(buf[n+3])
+	h.CSBID = binary.BigEndian.Uint32(buf[n:])
 	n += 4
 
 	numCS := buf[n]
@@ -100,9 +103,9 @@ func (h *Header) unmarshal(buf []byte) (int, payloadType, error) {
 	for i := range numCS {
 		h.CSIDMapInfo[i].PolicyNo = buf[n]
 		n++
-		h.CSIDMapInfo[i].SSRC = uint32(buf[n])<<24 | uint32(buf[n+1])<<16 | uint32(buf[n+2])<<8 | uint32(buf[n+3])
+		h.CSIDMapInfo[i].SSRC = binary.BigEndian.Uint32(buf[n:])
 		n += 4
-		h.CSIDMapInfo[i].ROC = uint32(buf[n])<<24 | uint32(buf[n+1])<<16 | uint32(buf[n+2])<<8 | uint32(buf[n+3])
+		h.CSIDMapInfo[i].ROC = binary.BigEndian.Uint32(buf[n:])
 		n += 4
 	}
 
@@ -118,24 +121,15 @@ func (h Header) marshalTo(buf []byte, nextPayload payloadType) (int, error) {
 	buf[1] = byte(h.DataType)
 	buf[2] = byte(nextPayload)
 	buf[3] = boolToUint8(h.V)<<7 | h.PRFFunc
-	buf[4] = byte(h.CSBID >> 24)
-	buf[5] = byte(h.CSBID >> 16)
-	buf[6] = byte(h.CSBID >> 8)
-	buf[7] = byte(h.CSBID)
+	binary.BigEndian.PutUint32(buf[4:], h.CSBID)
 	buf[8] = byte(len(h.CSIDMapInfo))
 	buf[9] = byte(h.CSIDMapType)
 	n := 10
 
 	for _, mi := range h.CSIDMapInfo {
 		buf[n] = mi.PolicyNo
-		buf[n+1] = byte(mi.SSRC >> 24)
-		buf[n+2] = byte(mi.SSRC >> 16)
-		buf[n+3] = byte(mi.SSRC >> 8)
-		buf[n+4] = byte(mi.SSRC)
-		buf[n+5] = byte(mi.ROC >> 24)
-		buf[n+6] = byte(mi.ROC >> 16)
-		buf[n+7] = byte(mi.ROC >> 8)
-		buf[n+8] = byte(mi.ROC)
+		binary.BigEndian.PutUint32(buf[n+1:], mi.SSRC)
+		binary.BigEndian.PutUint32(buf[n+5:], mi.ROC)
 		n += 9
 	}
 

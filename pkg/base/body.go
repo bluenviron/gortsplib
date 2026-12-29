@@ -46,9 +46,3 @@ func (b body) marshalSize() int {
 func (b body) marshalTo(buf []byte) int {
 	return copy(buf, b)
 }
-
-func (b body) marshal() []byte {
-	buf := make([]byte, b.marshalSize())
-	b.marshalTo(buf)
-	return buf
-}

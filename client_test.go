@@ -1,4 +1,4 @@
-package gortsplib
+package gortsplib_test //nolint:revive
 
 import (
 	"bufio"
@@ -18,15 +18,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/pion/rtcp"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bluenviron/gortsplib/v5"
 	"github.com/bluenviron/gortsplib/v5/internal/base64streamreader"
+	"github.com/bluenviron/gortsplib/v5/internal/wsreadwriter"
 	"github.com/bluenviron/gortsplib/v5/pkg/auth"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/conn"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/headers"
+	"github.com/bluenviron/gortsplib/v5/pkg/mikey"
 )
 
 func mustParseURL(s string) *base.URL {
@@ -37,6 +41,63 @@ func mustParseURL(s string) *base.URL {
 	return u
 }
 
+func mikeyGetPayload[T mikey.Payload](mikeyMsg *mikey.Message) (T, bool) {
+	var zero T
+	for _, wrapped := range mikeyMsg.Payloads {
+		if val, ok := wrapped.(T); ok {
+			return val, true
+		}
+	}
+	return zero, false
+}
+
+func TestClientURLToAddress(t *testing.T) {
+	for _, ca := range []struct {
+		name string
+		url  string
+		addr string
+	}{
+		{
+			"rtsp ipv6 with port",
+			"rtsp://[::1]:8888/path",
+			"[::1]:8888",
+		},
+		{
+			"rtsp ipv6 without port",
+			"rtsp://[::1]/path",
+			"[::1]:554",
+		},
+		{
+			"rtsps without port",
+			"rtsps://2.2.2.2/path",
+			"2.2.2.2:322",
+		},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			u := mustParseURL(ca.url)
+
+			dialedAddr := make(chan string, 1)
+
+			c := gortsplib.Client{
+				Scheme: u.Scheme,
+				Host:   u.Host,
+				DialContext: func(_ context.Context, _, address string) (net.Conn, error) {
+					dialedAddr <- address
+					return nil, errors.New("dial interrupted")
+				},
+			}
+
+			err := c.Start()
+			require.NoError(t, err)
+			defer c.Close()
+
+			_, _, err = c.Describe(u)
+			require.EqualError(t, err, "dial interrupted")
+			require.Equal(t, ca.addr, <-dialedAddr)
+		})
+	}
+}
+
 func TestClientUDPWriteBufferSize(t *testing.T) {
 	for _, readBufferSize := range []int{0, 10000} {
 		t.Run(fmt.Sprintf("readBufferSize=%d", readBufferSize), func(t *testing.T) {
@@ -44,10 +105,10 @@ func TestClientUDPWriteBufferSize(t *testing.T) {
 			u, err := base.ParseURL(address)
 			require.NoError(t, err)
 			var sockets []*udpListenerTestPacketConn
-			c := &Client{
+			c := &gortsplib.Client{
 				Scheme:             u.Scheme,
 				Host:               u.Host,
-				Protocol:           new(ProtocolUDP),
+				Protocol:           new(gortsplib.ProtocolUDP),
 				UDPReadBufferSize:  readBufferSize,
 				UDPWriteBufferSize: 20000,
 				ListenPacket: func(network, address2 string) (net.PacketConn, error) {
@@ -84,10 +145,10 @@ func TestClientUDPWriteBufferSizeError(t *testing.T) {
 	u, err := base.ParseURL(address)
 	require.NoError(t, err)
 	var socket *udpListenerTestPacketConn
-	c := &Client{
+	c := &gortsplib.Client{
 		Scheme:             u.Scheme,
 		Host:               u.Host,
-		Protocol:           new(ProtocolUDP),
+		Protocol:           new(gortsplib.ProtocolUDP),
 		UDPWriteBufferSize: 20000,
 		ListenPacket: func(network, address2 string) (net.PacketConn, error) {
 			pc, err2 := net.ListenPacket(network, address2)
@@ -112,48 +173,19 @@ func TestClientUDPWriteBufferSizeError(t *testing.T) {
 	require.NoError(t, pc.Close())
 }
 
-func TestClientURLToAddress(t *testing.T) {
-	for _, ca := range []struct {
-		name string
-		url  string
-		addr string
-	}{
-		{
-			"rtsp ipv6 with port",
-			"rtsp://[::1]:8888/path",
-			"[::1]:8888",
-		},
-		{
-			"rtsp ipv6 without port",
-			"rtsp://[::1]/path",
-			"[::1]:554",
-		},
-		{
-			"rtsps without port",
-			"rtsps://2.2.2.2/path",
-			"2.2.2.2:322",
-		},
-	} {
-		t.Run(ca.name, func(t *testing.T) {
-			addr := canonicalAddr(mustParseURL(ca.url))
-			require.Equal(t, ca.addr, addr)
-		})
-	}
-}
-
 func newUDPListenerTestClient(
 	t *testing.T,
 	address string,
-) (*Client, []*udpListenerTestPacketConn) {
+) (*gortsplib.Client, []*udpListenerTestPacketConn) {
 	t.Helper()
 
 	u, err := base.ParseURL(address)
 	require.NoError(t, err)
 	var sockets []*udpListenerTestPacketConn
-	c := &Client{
+	c := &gortsplib.Client{
 		Scheme:   u.Scheme,
 		Host:     u.Host,
-		Protocol: new(ProtocolUDP),
+		Protocol: new(gortsplib.ProtocolUDP),
 		ListenPacket: func(network, address2 string) (net.PacketConn, error) {
 			pc, err2 := net.ListenPacket(network, address2)
 			if err2 != nil {
@@ -219,7 +251,7 @@ func TestClientUDPListenError(t *testing.T) {
 				releaseRequest := make(chan struct{})
 				handler := &testServerHandler{}
 				if state == "request" {
-					handler.onRecord = func(_ *ServerHandlerOnRecordCtx) (*base.Response, error) {
+					handler.onRecord = func(_ *gortsplib.ServerHandlerOnRecordCtx) (*base.Response, error) {
 						close(requestReceived)
 						<-releaseRequest
 						return &base.Response{StatusCode: base.StatusOK}, nil
@@ -278,7 +310,7 @@ func TestClientClose(t *testing.T) {
 	u, err := base.ParseURL("rtsp://localhost:8554/teststream")
 	require.NoError(t, err)
 
-	c := Client{
+	c := gortsplib.Client{
 		Scheme: u.Scheme,
 		Host:   u.Host,
 	}
@@ -340,7 +372,7 @@ func TestClientCloseDuringRequest(t *testing.T) {
 	u, err := base.ParseURL("rtsp://localhost:8554/teststream")
 	require.NoError(t, err)
 
-	c := Client{
+	c := gortsplib.Client{
 		Scheme: u.Scheme,
 		Host:   u.Host,
 	}
@@ -413,7 +445,7 @@ func TestClientSession(t *testing.T) {
 	u, err := base.ParseURL("rtsp://localhost:8554/stream")
 	require.NoError(t, err)
 
-	c := Client{
+	c := gortsplib.Client{
 		Scheme: u.Scheme,
 		Host:   u.Host,
 	}
@@ -478,7 +510,7 @@ func TestClientNetConn(t *testing.T) {
 	u, err := base.ParseURL("rtsp://" + l.Addr().String() + "/stream")
 	require.NoError(t, err)
 
-	c := Client{
+	c := gortsplib.Client{
 		Scheme: u.Scheme,
 		Host:   u.Host,
 	}
@@ -589,10 +621,10 @@ func TestClientCloseReleasesUDPSourcePorts(t *testing.T) {
 	}()
 
 	u := mustParseURL("rtsp://" + l.Addr().String() + "/teststream")
-	c := Client{
+	c := gortsplib.Client{
 		Scheme:             u.Scheme,
 		Host:               u.Host,
-		Protocol:           new(ProtocolUDP),
+		Protocol:           new(gortsplib.ProtocolUDP),
 		UDPSourcePortRange: [2]uint16{40000, 40001},
 	}
 
@@ -674,10 +706,10 @@ func TestClientUDPSourcePorts(t *testing.T) {
 		}()
 
 		u := mustParseURL("rtsp://localhost:8554/teststream")
-		c := Client{
+		c := gortsplib.Client{
 			Scheme:             u.Scheme,
 			Host:               u.Host,
-			Protocol:           new(ProtocolUDP),
+			Protocol:           new(gortsplib.ProtocolUDP),
 			UDPSourcePortRange: [2]uint16{40000, 40001},
 		}
 
@@ -777,10 +809,10 @@ func TestClientUDPSourcePorts(t *testing.T) {
 		}()
 
 		u := mustParseURL("rtsp://localhost:8554/teststream")
-		c := Client{
+		c := gortsplib.Client{
 			Scheme:             u.Scheme,
 			Host:               u.Host,
-			Protocol:           new(ProtocolUDP),
+			Protocol:           new(gortsplib.ProtocolUDP),
 			UDPSourcePortRange: [2]uint16{40000, 40003},
 		}
 
@@ -880,10 +912,10 @@ func TestClientUDPSourcePorts(t *testing.T) {
 		}()
 
 		u := mustParseURL("rtsp://localhost:8554/teststream")
-		c := Client{
+		c := gortsplib.Client{
 			Scheme:             u.Scheme,
 			Host:               u.Host,
-			Protocol:           new(ProtocolUDP),
+			Protocol:           new(gortsplib.ProtocolUDP),
 			UDPSourcePortRange: [2]uint16{40001, 40005},
 		}
 
@@ -919,10 +951,10 @@ func TestClientUDPSourcePortsRetry(t *testing.T) {
 				if listener == "rtcp" {
 					failAt = 2
 				}
-				c := &Client{
+				c := &gortsplib.Client{
 					Scheme:             u.Scheme,
 					Host:               u.Host,
-					Protocol:           new(ProtocolUDP),
+					Protocol:           new(gortsplib.ProtocolUDP),
 					UDPSourcePortRange: [2]uint16{1000, 1005},
 					ListenPacket: func(network, address2 string) (net.PacketConn, error) {
 						attempts = append(attempts, address2)
@@ -1022,7 +1054,7 @@ func TestClientAuth(t *testing.T) {
 	u, err := base.ParseURL("rtsp://myuser:mypass@localhost:8554/stream")
 	require.NoError(t, err)
 
-	c := Client{
+	c := gortsplib.Client{
 		Scheme: u.Scheme,
 		Host:   u.Host,
 	}
@@ -1101,7 +1133,7 @@ func TestClientCSeq(t *testing.T) {
 			u, err := base.ParseURL("rtsp://localhost:8554/teststream")
 			require.NoError(t, err)
 
-			c := Client{
+			c := gortsplib.Client{
 				Scheme: u.Scheme,
 				Host:   u.Host,
 			}
@@ -1167,7 +1199,7 @@ func TestClientDescribeCharset(t *testing.T) {
 	u, err := base.ParseURL("rtsp://localhost:8554/teststream")
 	require.NoError(t, err)
 
-	c := Client{
+	c := gortsplib.Client{
 		Scheme: u.Scheme,
 		Host:   u.Host,
 	}
@@ -1178,6 +1210,99 @@ func TestClientDescribeCharset(t *testing.T) {
 
 	_, _, err = c.Describe(u)
 	require.NoError(t, err)
+}
+
+func TestClientDescribeRedirectLimit(t *testing.T) {
+	const maxRedirects = 10
+
+	for _, redirectCount := range []int{maxRedirects, maxRedirects + 1} {
+		t.Run(fmt.Sprintf("%d redirects", redirectCount), func(t *testing.T) {
+			startServer := func(handler *testServerHandler) string {
+				var addr string
+				s := gortsplib.Server{
+					RTSPAddress: "127.0.0.1:0",
+					Listen: func(network, address string) (net.Listener, error) {
+						l, err := net.Listen(network, address)
+						if err == nil {
+							addr = l.Addr().String()
+						}
+						return l, err
+					},
+					Handler: handler,
+				}
+				require.NoError(t, s.Start())
+				t.Cleanup(s.Close)
+				return addr
+			}
+
+			redirects := make(map[string]string, redirectCount-1)
+			for i := 1; i < redirectCount; i++ {
+				redirects["/"+strconv.Itoa(i)] = "/" + strconv.Itoa(i+1)
+			}
+
+			redirectAddr := startServer(&testServerHandler{
+				onDescribe: func(ctx *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
+					if next, ok := redirects[ctx.Request.URL.Path]; ok {
+						u := ctx.Request.URL.Clone()
+						u.Path = next
+						return &base.Response{
+							StatusCode: base.StatusMovedPermanently,
+							Header:     base.Header{"Location": base.HeaderValue{u.String()}},
+						}, nil, nil
+					}
+
+					if ctx.Request.URL.Path == "/0" {
+						return &base.Response{StatusCode: base.StatusNotFound}, nil, nil
+					}
+
+					return &base.Response{
+						StatusCode: base.StatusOK,
+						Body:       mediasToSDP([]*description.Media{testH264Media}),
+					}, nil, nil
+				},
+			})
+
+			var serveOriginal atomic.Bool
+			addr := startServer(&testServerHandler{
+				onDescribe: func(_ *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
+					if serveOriginal.Load() {
+						return &base.Response{
+							StatusCode: base.StatusOK,
+							Body:       mediasToSDP([]*description.Media{testH264Media}),
+						}, nil, nil
+					}
+
+					return &base.Response{
+						StatusCode: base.StatusMovedPermanently,
+						Header:     base.Header{"Location": base.HeaderValue{"rtsp://" + redirectAddr + "/1"}},
+					}, nil, nil
+				},
+			})
+
+			c := gortsplib.Client{Scheme: "rtsp", Host: addr}
+			require.NoError(t, c.Start())
+			defer c.Close()
+
+			u := mustParseURL("rtsp://" + addr + "/0")
+			desc, res, err := c.Describe(u)
+			if redirectCount == maxRedirects {
+				require.NoError(t, err)
+				require.Equal(t, base.StatusOK, res.StatusCode)
+				require.Equal(t, "/10/", desc.BaseURL.Path)
+			} else {
+				require.EqualError(t, err, "too many DESCRIBE redirects")
+				require.Nil(t, desc)
+				require.Equal(t, base.StatusMovedPermanently, res.StatusCode)
+				require.Equal(t, base.HeaderValue{"rtsp://" + redirectAddr + "/11"}, res.Header["Location"])
+
+				serveOriginal.Store(true)
+				desc, res, err = c.Describe(u)
+				require.NoError(t, err)
+				require.Equal(t, base.StatusOK, res.StatusCode)
+				require.Equal(t, "/0/", desc.BaseURL.Path)
+			}
+		})
+	}
 }
 
 func TestClientReplyToServerRequest(t *testing.T) {
@@ -1257,7 +1382,7 @@ func TestClientReplyToServerRequest(t *testing.T) {
 			u, err := base.ParseURL("rtsp://localhost:8554/stream")
 			require.NoError(t, err)
 
-			c := Client{
+			c := gortsplib.Client{
 				Scheme: u.Scheme,
 				Host:   u.Host,
 			}
@@ -1325,7 +1450,7 @@ func TestClientRelativeContentBase(t *testing.T) {
 	u, err := base.ParseURL("rtsp://localhost:8554/teststream")
 	require.NoError(t, err)
 
-	c := Client{
+	c := gortsplib.Client{
 		Scheme: u.Scheme,
 		Host:   u.Host,
 	}
@@ -1384,7 +1509,7 @@ func TestClientRTSPS(t *testing.T) {
 	u, err := base.ParseURL("rtsps://localhost:8554/teststream")
 	require.NoError(t, err)
 
-	c := Client{
+	c := gortsplib.Client{
 		Scheme: u.Scheme,
 		Host:   u.Host,
 		TLSConfig: &tls.Config{
@@ -1430,9 +1555,9 @@ func TestClientTunnelHTTP(t *testing.T) {
 
 			var scheme string
 			if ca == "http" {
-				scheme = schemeRTSP
+				scheme = "rtsp"
 			} else {
-				scheme = schemeRTSPS
+				scheme = "rtsps"
 			}
 
 			serverDone := make(chan struct{})
@@ -1462,6 +1587,7 @@ func TestClientTunnelHTTP(t *testing.T) {
 					Header: http.Header{
 						"Accept":          []string{"application/x-rtsp-tunnelled"},
 						"X-Sessioncookie": req1.Header["X-Sessioncookie"],
+						"X-Custom":        []string{"custom-value"},
 					},
 					Body: req1.Body,
 				}, req1)
@@ -1507,6 +1633,7 @@ func TestClientTunnelHTTP(t *testing.T) {
 						"Content-Type":    []string{"application/x-rtsp-tunnelled"},
 						"Content-Length":  []string{"30000"},
 						"X-Sessioncookie": req2.Header["X-Sessioncookie"],
+						"X-Custom":        []string{"custom-value"},
 					},
 					ContentLength: 30000,
 					Body:          req2.Body,
@@ -1568,10 +1695,13 @@ func TestClientTunnelHTTP(t *testing.T) {
 			u, err := base.ParseURL(scheme + "://localhost:8554/teststream")
 			require.NoError(t, err)
 
-			c := Client{
+			c := gortsplib.Client{
 				Scheme: u.Scheme,
 				Host:   u.Host,
-				Tunnel: TunnelHTTP,
+				Tunnel: gortsplib.TunnelHTTP,
+				OnHTTPRequest: func(req *http.Request) {
+					req.Header.Set("X-Custom", "custom-value")
+				},
 				TLSConfig: &tls.Config{
 					InsecureSkipVerify: true,
 				},
@@ -1616,9 +1746,9 @@ func TestClientTunnelHTTPPostResponseAfterRTSPRequest(t *testing.T) {
 
 			var scheme string
 			if ca == "http" {
-				scheme = schemeRTSP
+				scheme = "rtsp"
 			} else {
-				scheme = schemeRTSPS
+				scheme = "rtsps"
 			}
 
 			serverDone := make(chan struct{})
@@ -1754,10 +1884,10 @@ func TestClientTunnelHTTPPostResponseAfterRTSPRequest(t *testing.T) {
 			u, err := base.ParseURL(scheme + "://localhost:8554/teststream")
 			require.NoError(t, err)
 
-			c := Client{
+			c := gortsplib.Client{
 				Scheme:      u.Scheme,
 				Host:        u.Host,
-				Tunnel:      TunnelHTTP,
+				Tunnel:      gortsplib.TunnelHTTP,
 				ReadTimeout: time.Second,
 				TLSConfig: &tls.Config{
 					InsecureSkipVerify: true,
@@ -1773,6 +1903,115 @@ func TestClientTunnelHTTPPostResponseAfterRTSPRequest(t *testing.T) {
 			require.Equal(t, base.StatusOK, res.StatusCode)
 		})
 	}
+}
+
+func readClientTunnelHTTPHeader(t *testing.T, c net.Conn) string {
+	t.Helper()
+
+	var buf []byte
+	b := make([]byte, 1)
+	for !strings.HasSuffix(string(buf), "\r\n\r\n") {
+		_, err := c.Read(b)
+		require.NoError(t, err)
+		buf = append(buf, b[0])
+	}
+	return string(buf)
+}
+
+func TestClientTunnelHTTPRequestURL(t *testing.T) {
+	for _, ca := range []struct {
+		name           string
+		nilURL         bool
+		path           string
+		expectedTarget string
+	}{
+		{"nil url", true, "", "/"},
+		{"empty path", false, "", "/"},
+		{"path with query", false, "/teststream?param=value", "/teststream?param=value"},
+		{"leading double slash", false, "//teststream", "//teststream"},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			defer l.Close()
+
+			serverDone := make(chan struct{})
+			defer func() { <-serverDone }()
+
+			go func() {
+				defer close(serverDone)
+
+				nconn, err2 := l.Accept()
+				require.NoError(t, err2)
+				defer nconn.Close()
+
+				req, err2 := http.ReadRequest(bufio.NewReader(nconn))
+				require.NoError(t, err2)
+				require.Equal(t, ca.expectedTarget, req.RequestURI)
+			}()
+
+			var u *base.URL
+			if !ca.nilURL {
+				u = mustParseURL("rtsp://" + l.Addr().String() + ca.path)
+			}
+
+			c := gortsplib.Client{
+				Scheme: "rtsp",
+				Host:   l.Addr().String(),
+				Tunnel: gortsplib.TunnelHTTP,
+			}
+
+			err = c.Start()
+			require.NoError(t, err)
+			defer c.Close()
+
+			_, err = c.Options(u)
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestClientTunnelHTTPSessionCookieLowercase(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer l.Close()
+
+	serverDone := make(chan struct{})
+	defer func() { <-serverDone }()
+
+	go func() {
+		defer close(serverDone)
+
+		nconn1, err2 := l.Accept()
+		require.NoError(t, err2)
+		defer nconn1.Close()
+
+		// LIVE555 accepts the session cookie only in lowercase.
+		require.Contains(t, readClientTunnelHTTPHeader(t, nconn1), "\r\nx-sessioncookie: ")
+
+		_, err2 = nconn1.Write([]byte("HTTP/1.1 200 OK\r\n" +
+			"Content-Type: application/x-rtsp-tunnelled\r\n\r\n"))
+		require.NoError(t, err2)
+
+		nconn2, err2 := l.Accept()
+		require.NoError(t, err2)
+		defer nconn2.Close()
+
+		require.Contains(t, readClientTunnelHTTPHeader(t, nconn2), "\r\nx-sessioncookie: ")
+	}()
+
+	c := gortsplib.Client{
+		Scheme: "rtsp",
+		Host:   l.Addr().String(),
+		Tunnel: gortsplib.TunnelHTTP,
+	}
+
+	err = c.Start()
+	require.NoError(t, err)
+	defer c.Close()
+
+	_, err = c.Options(mustParseURL("rtsp://" + l.Addr().String() + "/teststream"))
+	require.Error(t, err)
 }
 
 func TestClientTunnelHTTPPathQuery(t *testing.T) {
@@ -1937,10 +2176,10 @@ func TestClientTunnelHTTPPathQuery(t *testing.T) {
 			u, err := base.ParseURL(scheme + "://localhost:8554/teststream?param=value")
 			require.NoError(t, err)
 
-			c := Client{
+			c := gortsplib.Client{
 				Scheme: u.Scheme,
 				Host:   u.Host,
-				Tunnel: TunnelHTTP,
+				Tunnel: gortsplib.TunnelHTTP,
 				TLSConfig: &tls.Config{
 					InsecureSkipVerify: true,
 				},
@@ -1957,25 +2196,86 @@ func TestClientTunnelHTTPPathQuery(t *testing.T) {
 	}
 }
 
+type clientTestFailingConn struct {
+	net.Conn
+}
+
+func (c *clientTestFailingConn) Write([]byte) (int, error) {
+	return 0, fmt.Errorf("write failed")
+}
+
+func TestClientTunnelHTTPWriteError(t *testing.T) {
+	for _, ca := range []string{"get", "post"} {
+		t.Run(ca, func(t *testing.T) {
+			dials := 0
+
+			c := gortsplib.Client{
+				Scheme: "rtsp",
+				Host:   "localhost:8554",
+				Tunnel: gortsplib.TunnelHTTP,
+				DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+					dials++
+					clientConn, serverConn := net.Pipe()
+
+					if ca == "get" || dials == 2 {
+						serverConn.Close()
+						return &clientTestFailingConn{Conn: clientConn}, nil
+					}
+
+					go func() {
+						defer serverConn.Close()
+						_, err := http.ReadRequest(bufio.NewReader(serverConn))
+						if err == nil {
+							serverConn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")) //nolint:errcheck
+						}
+					}()
+
+					return clientConn, nil
+				},
+			}
+
+			err := c.Start()
+			require.NoError(t, err)
+			defer c.Close()
+
+			u, err := base.ParseURL("rtsp://localhost:8554/teststream")
+			require.NoError(t, err)
+
+			_, err = c.Options(u)
+			require.ErrorContains(t, err, "write failed")
+		})
+	}
+}
+
+var testWebSocketUpgrader = websocket.Upgrader{
+	CheckOrigin: func(_ *http.Request) bool {
+		return true
+	},
+}
+
 func TestClientTunnelWebSocket(t *testing.T) {
 	for _, ca := range []string{"ws", "wss"} {
 		t.Run(ca, func(t *testing.T) {
 			var scheme string
 			if ca == "ws" {
-				scheme = schemeRTSP
+				scheme = "rtsp"
 			} else {
-				scheme = schemeRTSPS
+				scheme = "rtsps"
 			}
 
 			s := &http.Server{
 				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					require.Equal(t, r.Header.Get("Sec-WebSocket-Protocol"), "rtsp.onvif.org")
+					require.Equal(t, "/teststream", r.URL.Path)
+					require.Equal(t, "param=value", r.URL.RawQuery)
+					require.Equal(t, "custom-value", r.Header.Get("X-Custom"))
 
-					wconn, err := upgrader.Upgrade(w, r, nil)
+					wconn, err := testWebSocketUpgrader.Upgrade(w, r, nil)
 					require.NoError(t, err)
 					defer wconn.Close() //nolint:errcheck
 
-					conn := conn.NewConn(bufio.NewReader(&wsReader{wc: wconn}), &wsWriter{wc: wconn})
+					rw := &wsreadwriter.ReadWriter{Conn: wconn}
+					conn := conn.NewConn(bufio.NewReader(rw), rw)
 
 					req, err2 := conn.ReadRequest()
 					require.NoError(t, err2)
@@ -1994,7 +2294,7 @@ func TestClientTunnelWebSocket(t *testing.T) {
 					req, err2 = conn.ReadRequest()
 					require.NoError(t, err2)
 					require.Equal(t, base.Describe, req.Method)
-					require.Equal(t, mustParseURL(scheme+"://localhost:8554/teststream"), req.URL)
+					require.Equal(t, mustParseURL(scheme+"://localhost:8554/teststream?param=value"), req.URL)
 
 					medias := []*description.Media{testH264Media}
 
@@ -2035,13 +2335,16 @@ func TestClientTunnelWebSocket(t *testing.T) {
 			go s.Serve(ln)
 			defer s.Shutdown(context.Background())
 
-			u, err := base.ParseURL(scheme + "://localhost:8554/teststream")
+			u, err := base.ParseURL(scheme + "://localhost:8554/teststream?param=value")
 			require.NoError(t, err)
 
-			c := Client{
+			c := gortsplib.Client{
 				Scheme: u.Scheme,
 				Host:   u.Host,
-				Tunnel: TunnelWebSocket,
+				Tunnel: gortsplib.TunnelWebSocket,
+				OnHTTPRequest: func(req *http.Request) {
+					req.Header.Set("X-Custom", "custom-value")
+				},
 				TLSConfig: &tls.Config{
 					InsecureSkipVerify: true,
 				},
@@ -2079,4 +2382,31 @@ func (pc *udpListenerTestPacketConn) ReadFrom(buf []byte) (int, net.Addr, error)
 		return n, addr, errors.New("UDP read failed")
 	}
 	return n, addr, err
+}
+
+func TestClientMissingHostname(t *testing.T) {
+	for _, ca := range []struct {
+		name string
+		host string
+	}{
+		{"empty host", ""},
+		{"port only", ":8554"},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			u, err := base.ParseURL("rtsp://localhost:8554/stream")
+			require.NoError(t, err)
+
+			c := &gortsplib.Client{
+				Scheme: u.Scheme,
+				Host:   ca.host,
+			}
+
+			err = c.Start()
+			require.NoError(t, err)
+			defer c.Close()
+
+			_, err = c.Options(u)
+			require.EqualError(t, err, "missing hostname")
+		})
+	}
 }

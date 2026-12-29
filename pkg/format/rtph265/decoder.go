@@ -2,6 +2,7 @@ package rtph265
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -90,11 +91,12 @@ type Decoder struct {
 	fragmentNextSeqNum  uint16
 
 	// for Decode()
-	frameBuffer         [][]byte
-	frameBufferLen      int
-	frameBufferSize     int
-	lastNonSEITimestamp uint32
-	lastNonSEIReceived  bool
+	frameBuffer          [][]byte
+	frameBufferLen       int
+	frameBufferSize      int
+	frameBufferTimestamp uint32
+	lastNonSEITimestamp  uint32
+	lastNonSEIReceived   bool
 }
 
 // Init initializes the decoder.
@@ -130,7 +132,7 @@ func (d *Decoder) decodeNALUs(pkt *rtp.Packet) ([][]byte, error) {
 				return nil, fmt.Errorf("invalid aggregation unit (invalid size)")
 			}
 
-			size := uint16(payload[0])<<8 | uint16(payload[1])
+			size := binary.BigEndian.Uint16(payload)
 			payload = payload[2:]
 
 			if size == 0 || int(size) > len(payload) {
@@ -164,9 +166,9 @@ func (d *Decoder) decodeNALUs(pkt *rtp.Packet) ([][]byte, error) {
 			}
 
 			typ := pkt.Payload[2] & 0b111111
-			head := uint16(pkt.Payload[0]&0b10000001)<<8 | uint16(typ)<<9 | uint16(pkt.Payload[1])
+			head := []byte{pkt.Payload[0]&0b10000001 | typ<<1, pkt.Payload[1]}
 			d.fragmentsSize = len(pkt.Payload[1:])
-			d.fragments = append(d.fragments, []byte{byte(head >> 8), byte(head)}, pkt.Payload[3:])
+			d.fragments = append(d.fragments, head, pkt.Payload[3:])
 			d.fragmentNextSeqNum = pkt.SequenceNumber + 1
 			d.firstPacketReceived = true
 
@@ -186,11 +188,17 @@ func (d *Decoder) decodeNALUs(pkt *rtp.Packet) ([][]byte, error) {
 			return nil, fmt.Errorf("discarding frame since a RTP packet is missing")
 		}
 
+		if len(pkt.Payload) == 3 {
+			d.resetFragments()
+			return nil, fmt.Errorf("invalid fragmentation unit (empty fragment)")
+		}
+
 		d.fragmentsSize += len(pkt.Payload[3:])
 
-		if d.fragmentsSize > h265.MaxAccessUnitSize {
-			errSize := d.fragmentsSize
+		if d.frameBufferSize+d.fragmentsSize > h265.MaxAccessUnitSize {
+			errSize := d.frameBufferSize + d.fragmentsSize
 			d.resetFragments()
+			d.resetFrameBuffer()
 			return nil, fmt.Errorf("NALU size (%d) is too big, maximum is %d",
 				errSize, h265.MaxAccessUnitSize)
 		}
@@ -223,19 +231,79 @@ func (d *Decoder) decodeNALUs(pkt *rtp.Packet) ([][]byte, error) {
 
 // Decode decodes an access unit from a RTP packet.
 // On success, the access unit contains at least one NALU, each with at least one byte.
+//
+// Deprecated: use Decode2, that also returns the RTP timestamp of the access unit.
 func (d *Decoder) Decode(pkt *rtp.Packet) ([][]byte, error) {
+	au, _, err := d.Decode2(pkt)
+	return au, err
+}
+
+// Decode2 decodes an access unit from a RTP packet.
+// It also returns the RTP timestamp of the access unit, that can be different
+// from the timestamp of the input packet.
+// On success, the access unit contains at least one NALU, each with at least one byte.
+func (d *Decoder) Decode2(pkt *rtp.Packet) ([][]byte, uint32, error) {
 	nalus, err := d.decodeNALUs(pkt)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	l := len(nalus)
 
+	var ret [][]byte
+	var retTimestamp uint32
+
+	// support splitting access units by timestamp.
+	// (some cameras do not use the Marker field, like the Raythink PD464T)
+	if d.frameBuffer != nil && pkt.Timestamp != d.frameBufferTimestamp {
+		ret = d.frameBuffer
+		retTimestamp = d.frameBufferTimestamp
+		d.resetFrameBuffer()
+
+		err = d.addToFrameBuffer(nalus, l, pkt.Timestamp)
+		if err != nil {
+			return nil, 0, err
+		}
+	} else {
+		err = d.addToFrameBuffer(nalus, l, pkt.Timestamp)
+		if err != nil {
+			return nil, 0, err
+		}
+
+		if !pkt.Marker {
+			return nil, 0, ErrMorePacketsNeeded
+		}
+
+		ret = d.frameBuffer
+		retTimestamp = d.frameBufferTimestamp
+		d.resetFrameBuffer()
+	}
+
+	// Drop trailing SEI-only access units, since they are supposed to lead access units.
+	// These cause problems in downstream components (DTS extractor, recorder).
+	if auIsOnlySEI(ret) {
+		if d.lastNonSEIReceived && retTimestamp == d.lastNonSEITimestamp {
+			return nil, 0, ErrMorePacketsNeeded
+		}
+		d.lastNonSEIReceived = false
+	} else {
+		d.lastNonSEITimestamp = retTimestamp
+		d.lastNonSEIReceived = true
+	}
+
+	return ret, retTimestamp, nil
+}
+
+func (d *Decoder) resetFrameBuffer() {
+	d.frameBuffer = nil // do not reuse frameBuffer to avoid race conditions
+	d.frameBufferLen = 0
+	d.frameBufferSize = 0
+}
+
+func (d *Decoder) addToFrameBuffer(nalus [][]byte, l int, ts uint32) error {
 	if (d.frameBufferLen + l) > h265.MaxNALUsPerAccessUnit {
 		errCount := d.frameBufferLen + l
-		d.frameBuffer = nil
-		d.frameBufferLen = 0
-		d.frameBufferSize = 0
-		return nil, fmt.Errorf("NALU count (%d) exceeds maximum allowed (%d)",
+		d.resetFrameBuffer()
+		return fmt.Errorf("NALU count (%d) exceeds maximum allowed (%d)",
 			errCount, h265.MaxNALUsPerAccessUnit)
 	}
 
@@ -243,39 +311,14 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([][]byte, error) {
 
 	if (d.frameBufferSize + addSize) > h265.MaxAccessUnitSize {
 		errSize := d.frameBufferSize + addSize
-		d.frameBuffer = nil
-		d.frameBufferLen = 0
-		d.frameBufferSize = 0
-		return nil, fmt.Errorf("access unit size (%d) is too big, maximum is %d",
+		d.resetFrameBuffer()
+		return fmt.Errorf("access unit size (%d) is too big, maximum is %d",
 			errSize, h265.MaxAccessUnitSize)
 	}
 
 	d.frameBuffer = append(d.frameBuffer, nalus...)
 	d.frameBufferLen += l
 	d.frameBufferSize += addSize
-
-	if !pkt.Marker {
-		return nil, ErrMorePacketsNeeded
-	}
-
-	ret := d.frameBuffer
-
-	// do not reuse frameBuffer to avoid race conditions
-	d.frameBuffer = nil
-	d.frameBufferLen = 0
-	d.frameBufferSize = 0
-
-	// Drop trailing SEI-only access units, that in reality should be leading the previous access unit.
-	// These cause problems in downstream components (DTS extractor, recorder).
-	if auIsOnlySEI(ret) {
-		if d.lastNonSEIReceived && pkt.Timestamp == d.lastNonSEITimestamp {
-			return nil, ErrMorePacketsNeeded
-		}
-		d.lastNonSEIReceived = false
-	} else {
-		d.lastNonSEITimestamp = pkt.Timestamp
-		d.lastNonSEIReceived = true
-	}
-
-	return ret, nil
+	d.frameBufferTimestamp = ts
+	return nil
 }

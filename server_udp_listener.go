@@ -2,31 +2,32 @@ package gortsplib
 
 import (
 	"context"
+	"errors"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/bluenviron/gortsplib/v5/internal/udpreaderr"
 	"github.com/bluenviron/gortsplib/v5/pkg/multicast"
-	"github.com/bluenviron/gortsplib/v5/pkg/readbuffer"
-	"github.com/bluenviron/gortsplib/v5/pkg/writebuffer"
+	"github.com/bluenviron/gortsplib/v5/pkg/udpbufsize"
 )
 
 type clientAddr struct {
-	ip   [net.IPv6len]byte // use a fixed-size array to enable the equality operator
+	ip   netip.Addr
 	port int
 }
 
-func (p *clientAddr) fill(ip net.IP, port int) {
+func (p *clientAddr) fill(ip netip.Addr, port int) {
+	p.ip = ip.Unmap()
 	p.port = port
+}
 
-	if len(ip) == net.IPv4len {
-		copy(p.ip[0:], []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff}) // v4InV6Prefix
-		copy(p.ip[12:], ip)
-	} else {
-		copy(p.ip[:], ip)
-	}
+var errClientAddrInUse = errors.New("client address already registered")
+
+func ignoreUDPPacket([]byte) bool {
+	return false
 }
 
 func createUDPListenerMulticastPair(
@@ -80,12 +81,13 @@ type serverUDPListener struct {
 	address         string
 	onListenError   func(ctx context.Context, err error)
 
-	ctx          context.Context
-	ctxCancel    context.CancelFunc
-	pc           packetConn
-	listenIP     net.IP
-	clientsMutex sync.RWMutex
-	clients      map[clientAddr]readFunc
+	ctx           context.Context
+	ctxCancel     context.CancelFunc
+	pc            packetConn
+	listenIP      net.IP
+	clientsMutex  sync.RWMutex
+	clients       map[clientAddr]readFunc
+	sharedClients map[clientAddr]map[any]readFunc
 
 	done chan struct{}
 }
@@ -113,7 +115,7 @@ func (u *serverUDPListener) initialize() error {
 	}
 
 	if u.readBufferSize != 0 {
-		err := readbuffer.SetReadBuffer(u.pc, u.readBufferSize)
+		err := udpbufsize.SetReadSize(u.pc, u.readBufferSize)
 		if err != nil {
 			u.pc.Close()
 			return err
@@ -121,12 +123,7 @@ func (u *serverUDPListener) initialize() error {
 	}
 
 	if u.writeBufferSize != 0 {
-		var err error
-		if u.multicastEnable {
-			err = u.pc.(multicast.Conn).SetWriteBuffer(u.writeBufferSize)
-		} else {
-			err = writebuffer.SetWriteBuffer(u.pc, u.writeBufferSize)
-		}
+		err := udpbufsize.SetWriteSize(u.pc, u.writeBufferSize)
 		if err != nil {
 			u.pc.Close()
 			return err
@@ -135,6 +132,7 @@ func (u *serverUDPListener) initialize() error {
 
 	u.ctx, u.ctxCancel = context.WithCancel(context.Background())
 	u.clients = make(map[clientAddr]readFunc)
+	u.sharedClients = make(map[clientAddr]map[any]readFunc)
 	u.done = make(chan struct{})
 
 	go u.run()
@@ -180,15 +178,23 @@ func (u *serverUDPListener) run() {
 			u.clientsMutex.RLock()
 			defer u.clientsMutex.RUnlock()
 
+			ip, _ := netip.AddrFromSlice(addr.IP)
 			var ca clientAddr
-			ca.fill(addr.IP, addr.Port)
+			ca.fill(ip, addr.Port)
+
 			cb, ok := u.clients[ca]
-			if !ok {
+			if ok {
+				if cb(buf[:n]) {
+					createNewBuffer()
+				}
 				return
 			}
 
-			if cb(buf[:n]) {
-				createNewBuffer()
+			ca.ip = ca.ip.WithZone(addr.Zone)
+
+			for _, cb := range u.sharedClients[ca] {
+				// callbacks can modify and retain the payload, give each one its own copy
+				cb(append([]byte(nil), buf[:n]...))
 			}
 		}()
 	}
@@ -202,9 +208,32 @@ func (u *serverUDPListener) write(buf []byte, addr *net.UDPAddr) error {
 	return err
 }
 
-func (u *serverUDPListener) addClient(ip net.IP, port int, cb readFunc) {
+func (u *serverUDPListener) addClient(ip netip.Addr, port int) error {
 	var addr clientAddr
-	addr.fill(ip, port)
+	addr.fill(ip.WithZone(""), port)
+
+	u.clientsMutex.Lock()
+	defer u.clientsMutex.Unlock()
+
+	if _, ok := u.clients[addr]; ok {
+		return errClientAddrInUse
+	}
+
+	u.clients[addr] = ignoreUDPPacket
+	return nil
+}
+
+func (u *serverUDPListener) activateClient(ip netip.Addr, port int, cb readFunc) {
+	u.setClientReadFunc(ip, port, cb)
+}
+
+func (u *serverUDPListener) deactivateClient(ip netip.Addr, port int) {
+	u.setClientReadFunc(ip, port, ignoreUDPPacket)
+}
+
+func (u *serverUDPListener) setClientReadFunc(ip netip.Addr, port int, cb readFunc) {
+	var addr clientAddr
+	addr.fill(ip.WithZone(""), port)
 
 	u.clientsMutex.Lock()
 	defer u.clientsMutex.Unlock()
@@ -212,12 +241,42 @@ func (u *serverUDPListener) addClient(ip net.IP, port int, cb readFunc) {
 	u.clients[addr] = cb
 }
 
-func (u *serverUDPListener) removeClient(ip net.IP, port int) {
+func (u *serverUDPListener) removeClient(ip netip.Addr, port int) {
 	var addr clientAddr
-	addr.fill(ip, port)
+	addr.fill(ip.WithZone(""), port)
 
 	u.clientsMutex.Lock()
 	defer u.clientsMutex.Unlock()
 
 	delete(u.clients, addr)
+}
+
+// activateSharedClient registers a callback for an address that can be used by several owners at once.
+func (u *serverUDPListener) activateSharedClient(ip netip.Addr, owner any, cb readFunc) {
+	var addr clientAddr
+	addr.fill(ip, u.port())
+
+	u.clientsMutex.Lock()
+	defer u.clientsMutex.Unlock()
+
+	owners, ok := u.sharedClients[addr]
+	if !ok {
+		owners = make(map[any]readFunc)
+		u.sharedClients[addr] = owners
+	}
+	owners[owner] = cb
+}
+
+func (u *serverUDPListener) removeSharedClient(ip netip.Addr, owner any) {
+	var addr clientAddr
+	addr.fill(ip, u.port())
+
+	u.clientsMutex.Lock()
+	defer u.clientsMutex.Unlock()
+
+	owners := u.sharedClients[addr]
+	delete(owners, owner)
+	if len(owners) == 0 {
+		delete(u.sharedClients, addr)
+	}
 }

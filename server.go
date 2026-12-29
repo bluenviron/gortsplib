@@ -1,11 +1,13 @@
 package gortsplib
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -19,7 +21,10 @@ const (
 	serverAuthRealm = "ipcam"
 )
 
-var errHTTPUpgraded = errors.New("upgraded to HTTP conn")
+var (
+	errHTTPUpgraded    = errors.New("upgraded to HTTP conn")
+	ipv6MulticastRange = netip.MustParsePrefix("ff15::/16")
+)
 
 func extractPort(address string) (int, error) {
 	_, tmp, err := net.SplitHostPort(address)
@@ -35,6 +40,18 @@ func extractPort(address string) (int, error) {
 	return int(tmp2), nil
 }
 
+func validateMulticastPorts(rtpPort int, rtcpPort int) error {
+	if (rtpPort % 2) != 0 {
+		return fmt.Errorf("RTP port (%d) must be even", rtpPort)
+	}
+
+	if rtcpPort != (rtpPort + 1) {
+		return fmt.Errorf("multicast RTP (%d) and RTCP (%d) ports must be consecutive", rtpPort, rtcpPort)
+	}
+
+	return nil
+}
+
 type serverFindOrCreateSessionRes struct {
 	ss  *ServerSession
 	err error
@@ -47,15 +64,19 @@ type serverFindOrCreateSessionReq struct {
 	res    chan serverFindOrCreateSessionRes
 }
 
-type serverHandleHTTPChannelReq struct {
-	sc       *ServerConn
-	write    bool
-	tunnelID string
-	res      chan error
+type serverAcquireMulticastIPRes struct {
+	ip  net.IP
+	err error
 }
 
-type serverGetMulticastIPReq struct {
-	res chan net.IP
+type serverAcquireMulticastIPReq struct {
+	pair *ipPortPair
+	res  chan serverAcquireMulticastIPRes
+}
+
+type ipPortPair struct {
+	ip      netip.Addr
+	rtpPort int
 }
 
 // Server is a RTSP server.
@@ -72,7 +93,7 @@ type Server struct {
 	// a port to send and receive RTCP packets with the UDP transport.
 	// If UDPRTPAddress and UDPRTCPAddress are filled, the server can support the UDP transport.
 	UDPRTCPAddress string
-	// a range of multicast IPs to use with the UDP-multicast transport.
+	// an IPv4 or IPv6 multicast CIDR to use with the UDP-multicast transport.
 	// If MulticastIPRange, MulticastRTPPort, MulticastRTCPPort are filled, the server
 	// can support the UDP-multicast transport.
 	MulticastIPRange string
@@ -114,7 +135,13 @@ type Server struct {
 	DisableRTCPSenderReports bool
 	// authentication methods.
 	// It defaults to plain and digest+MD5.
-	AuthMethods []auth.VerifyMethod
+	AuthMethods []auth.Method
+	// period of RTCP sender reports.
+	// It defaults to 10 seconds.
+	SenderReportPeriod time.Duration
+	// period of RTCP receiver reports.
+	// It defaults to 10 seconds.
+	ReceiverReportPeriod time.Duration
 
 	//
 	// Handler (optional)
@@ -136,37 +163,39 @@ type Server struct {
 	// When nil, Listen and tls.NewListener are used in its place.
 	// It defaults to nil.
 	TLSListen func(network string, laddr string, config *tls.Config) (net.Listener, error)
+	// function used to get the current time.
+	// It defaults to time.Now.
+	TimeNow func() time.Time
 
 	//
 	// private
 	//
 
-	timeNow              func() time.Time
-	senderReportPeriod   time.Duration
-	receiverReportPeriod time.Duration
-	checkStreamPeriod    time.Duration
+	checkStreamPeriod time.Duration
 
-	ctx              context.Context
-	ctxCancel        func()
-	wg               sync.WaitGroup
-	multicastNet     *net.IPNet
-	multicastNextIP  net.IP
-	tcpListener      *serverTCPListener
-	udpRTPListener   *serverUDPListener
-	udpRTCPListener  *serverUDPListener
-	conns            map[*ServerConn]struct{}
-	httpReadChannels map[*ServerConn]chan error
-	sessions         map[string]*ServerSession
-	closeError       error
+	ctx             context.Context
+	ctxCancel       func()
+	wg              sync.WaitGroup
+	multicastNet    netip.Prefix
+	multicastLastIP netip.Addr
+	multicastInUse  map[ipPortPair]struct{}
+	tcpListener     *serverTCPListener
+	udpRTPListener  *serverUDPListener
+	udpRTCPListener *serverUDPListener
+	conns           map[*ServerConn]struct{}
+	httpChannels    map[*ServerConn]struct{}
+	sessions        map[string]*ServerSession
+	closeError      error
 
 	// in
 	chNewConn             chan net.Conn
 	chListenError         chan error
 	chCloseConn           chan *ServerConn
-	chHandleHTTPChannel   chan serverHandleHTTPChannelReq
+	chHandleHTTPChannel   chan *ServerConn
 	chFindOrCreateSession chan serverFindOrCreateSessionReq
 	chCloseSession        chan *ServerSession
-	chGetMulticastIP      chan serverGetMulticastIPReq
+	chAcquireMulticastIP  chan serverAcquireMulticastIPReq
+	chReleaseMulticastIP  chan ipPortPair
 }
 
 // Start starts the server.
@@ -192,9 +221,15 @@ func (s *Server) Start() error {
 		return fmt.Errorf("MaxPacketSize (%d) must be less than %d", s.MaxPacketSize, udpMaxPayloadSize)
 	}
 	if len(s.AuthMethods) == 0 {
-		// disable VerifyMethodDigestSHA256 unless explicitly set
+		// disable MethodDigestSHA256 unless explicitly set
 		// since it prevents FFmpeg from authenticating
-		s.AuthMethods = []auth.VerifyMethod{auth.VerifyMethodBasic, auth.VerifyMethodDigestMD5}
+		s.AuthMethods = []auth.Method{auth.MethodBasic, auth.MethodDigestMD5}
+	}
+	if s.SenderReportPeriod == 0 {
+		s.SenderReportPeriod = 10 * time.Second
+	}
+	if s.ReceiverReportPeriod == 0 {
+		s.ReceiverReportPeriod = 10 * time.Second
 	}
 
 	// system functions
@@ -204,17 +239,11 @@ func (s *Server) Start() error {
 	if s.ListenPacket == nil {
 		s.ListenPacket = net.ListenPacket
 	}
+	if s.TimeNow == nil {
+		s.TimeNow = time.Now
+	}
 
 	// private
-	if s.timeNow == nil {
-		s.timeNow = time.Now
-	}
-	if s.senderReportPeriod == 0 {
-		s.senderReportPeriod = 10 * time.Second
-	}
-	if s.receiverReportPeriod == 0 {
-		s.receiverReportPeriod = 10 * time.Second
-	}
 	if s.checkStreamPeriod == 0 {
 		s.checkStreamPeriod = 1 * time.Second
 	}
@@ -226,6 +255,39 @@ func (s *Server) Start() error {
 	if (s.UDPRTPAddress != "" && s.UDPRTCPAddress == "") ||
 		(s.UDPRTPAddress == "" && s.UDPRTCPAddress != "") {
 		return fmt.Errorf("UDPRTPAddress and UDPRTCPAddress must be used together")
+	}
+
+	if (s.MulticastIPRange != "" || s.MulticastRTPPort != 0 || s.MulticastRTCPPort != 0) &&
+		(s.MulticastIPRange == "" || s.MulticastRTPPort == 0 || s.MulticastRTCPPort == 0) {
+		return fmt.Errorf("MulticastIPRange, MulticastRTPPort and MulticastRTCPPort must be used together")
+	}
+
+	if s.MulticastIPRange != "" {
+		err := validateMulticastPorts(s.MulticastRTPPort, s.MulticastRTCPPort)
+		if err != nil {
+			return err
+		}
+
+		prefix, err := netip.ParsePrefix(s.MulticastIPRange)
+		if err != nil {
+			return err
+		}
+
+		prefix = prefix.Masked()
+		ip := prefix.Addr()
+
+		if !ip.IsMulticast() || ip.Is4In6() || (ip.Is4() && prefix.Bits() < 4) ||
+			(ip.Is6() && prefix.Bits() < 8) {
+			return fmt.Errorf("MulticastIPRange must contain only multicast addresses")
+		}
+
+		if ip.Is6() && (prefix.Bits() < ipv6MulticastRange.Bits() || !ipv6MulticastRange.Contains(ip)) {
+			return fmt.Errorf("MulticastIPRange must be within %s for IPv6", ipv6MulticastRange)
+		}
+
+		s.multicastNet = prefix
+		s.multicastLastIP = ip
+		s.multicastInUse = make(map[ipPortPair]struct{})
 	}
 
 	s.ctx, s.ctxCancel = context.WithCancel(context.Background())
@@ -287,68 +349,16 @@ func (s *Server) Start() error {
 		}
 	}
 
-	if s.MulticastIPRange != "" && (s.MulticastRTPPort == 0 || s.MulticastRTCPPort == 0) ||
-		(s.MulticastRTPPort != 0 && (s.MulticastRTCPPort == 0 || s.MulticastIPRange == "")) ||
-		s.MulticastRTCPPort != 0 && (s.MulticastRTPPort == 0 || s.MulticastIPRange == "") {
-		s.ctxCancel()
-		if s.udpRTPListener != nil {
-			s.udpRTPListener.close()
-		}
-		if s.udpRTCPListener != nil {
-			s.udpRTCPListener.close()
-		}
-		return fmt.Errorf("MulticastIPRange, MulticastRTPPort and MulticastRTCPPort must be used together")
-	}
-
-	if s.MulticastIPRange != "" {
-		if (s.MulticastRTPPort % 2) != 0 {
-			s.ctxCancel()
-			if s.udpRTPListener != nil {
-				s.udpRTPListener.close()
-			}
-			if s.udpRTCPListener != nil {
-				s.udpRTCPListener.close()
-			}
-			return fmt.Errorf("RTP port (%d) must be even", s.MulticastRTPPort)
-		}
-
-		if s.MulticastRTCPPort != (s.MulticastRTPPort + 1) {
-			s.ctxCancel()
-			if s.udpRTPListener != nil {
-				s.udpRTPListener.close()
-			}
-			if s.udpRTCPListener != nil {
-				s.udpRTCPListener.close()
-			}
-			return fmt.Errorf("multicast RTP (%d) and RTCP (%d) ports must be consecutive",
-				s.MulticastRTPPort, s.MulticastRTCPPort)
-		}
-
-		var err error
-		_, s.multicastNet, err = net.ParseCIDR(s.MulticastIPRange)
-		if err != nil {
-			s.ctxCancel()
-			if s.udpRTPListener != nil {
-				s.udpRTPListener.close()
-			}
-			if s.udpRTCPListener != nil {
-				s.udpRTCPListener.close()
-			}
-			return err
-		}
-
-		s.multicastNextIP = s.multicastNet.IP
-	}
-
 	s.conns = make(map[*ServerConn]struct{})
-	s.httpReadChannels = make(map[*ServerConn]chan error)
+	s.httpChannels = make(map[*ServerConn]struct{})
 	s.sessions = make(map[string]*ServerSession)
 	s.chNewConn = make(chan net.Conn)
 	s.chCloseConn = make(chan *ServerConn)
-	s.chHandleHTTPChannel = make(chan serverHandleHTTPChannelReq)
+	s.chHandleHTTPChannel = make(chan *ServerConn)
 	s.chFindOrCreateSession = make(chan serverFindOrCreateSessionReq)
 	s.chCloseSession = make(chan *ServerSession)
-	s.chGetMulticastIP = make(chan serverGetMulticastIPReq)
+	s.chAcquireMulticastIP = make(chan serverAcquireMulticastIPReq)
+	s.chReleaseMulticastIP = make(chan ipPortPair)
 
 	s.tcpListener = &serverTCPListener{s: s}
 	err := s.tcpListener.initialize()
@@ -424,34 +434,47 @@ func (s *Server) runInner() error {
 				continue
 			}
 			delete(s.conns, sc)
-			delete(s.httpReadChannels, sc)
+			delete(s.httpChannels, sc)
 			sc.Close()
 
-		case req := <-s.chHandleHTTPChannel:
-			if _, ok := s.conns[req.sc]; !ok {
+		case httpSC := <-s.chHandleHTTPChannel:
+			if _, ok := s.conns[httpSC]; !ok {
 				continue
 			}
-			if !req.write {
-				req.sc.httpReadTunnelID = req.tunnelID
-				s.httpReadChannels[req.sc] = req.res
-			} else {
-				readChan, readChanRes := s.findHTTPReadChannel(req.sc, req.tunnelID)
-				if readChan == nil {
-					req.res <- fmt.Errorf("did not found a corresponding HTTP GET request")
-				} else {
-					delete(s.httpReadChannels, readChan)
-					close(readChanRes)
-					req.res <- errHTTPUpgraded
 
-					nconn := newServerHTTPTunnel(req.sc.nconn, req.sc.httpReadBuf, readChan.nconn)
-					sc := &ServerConn{
-						s:      s,
-						nconn:  nconn,
-						tunnel: TunnelHTTP,
-					}
-					sc.initialize()
-					s.conns[sc] = struct{}{}
+			s.httpChannels[httpSC] = struct{}{}
+
+			otherChannel := s.findOtherHTTPChannel(httpSC)
+
+			if otherChannel != nil {
+				delete(s.httpChannels, otherChannel)
+				delete(s.httpChannels, httpSC)
+
+				var postConn net.Conn
+				var postConnBuf *bufio.Reader
+				var getConn net.Conn
+
+				if httpSC.httpIsPOST {
+					postConn = httpSC.nconn
+					postConnBuf = httpSC.httpBuf
+					getConn = otherChannel.nconn
+				} else {
+					postConn = otherChannel.nconn
+					postConnBuf = otherChannel.httpBuf
+					getConn = httpSC.nconn
 				}
+
+				nconn := newServerHTTPTunnel(postConn, postConnBuf, getConn)
+				sc := &ServerConn{
+					s:      s,
+					nconn:  nconn,
+					tunnel: TunnelHTTP,
+				}
+				sc.initialize()
+				s.conns[sc] = struct{}{}
+
+				close(otherChannel.chHTTPOK)
+				close(httpSC.chHTTPOK)
 			}
 
 		case req := <-s.chFindOrCreateSession:
@@ -489,19 +512,12 @@ func (s *Server) runInner() error {
 			delete(s.sessions, ss.secretID)
 			ss.Close()
 
-		case req := <-s.chGetMulticastIP:
-			ip32 := uint32(s.multicastNextIP[0])<<24 | uint32(s.multicastNextIP[1])<<16 |
-				uint32(s.multicastNextIP[2])<<8 | uint32(s.multicastNextIP[3])
-			mask := uint32(s.multicastNet.Mask[0])<<24 | uint32(s.multicastNet.Mask[1])<<16 |
-				uint32(s.multicastNet.Mask[2])<<8 | uint32(s.multicastNet.Mask[3])
-			ip32 = (ip32 & mask) | ((ip32 + 1) & ^mask)
-			ip := make(net.IP, 4)
-			ip[0] = byte(ip32 >> 24)
-			ip[1] = byte(ip32 >> 16)
-			ip[2] = byte(ip32 >> 8)
-			ip[3] = byte(ip32)
-			s.multicastNextIP = ip
-			req.res <- ip
+		case req := <-s.chAcquireMulticastIP:
+			ip, err := s.doAcquireMulticastIP(req.pair)
+			req.res <- serverAcquireMulticastIPRes{ip: ip, err: err}
+
+		case reservation := <-s.chReleaseMulticastIP:
+			delete(s.multicastInUse, reservation)
 
 		case <-s.ctx.Done():
 			return liberrors.ErrServerTerminated{}
@@ -520,24 +536,74 @@ func (s *Server) StartAndWait() error {
 	return s.Wait()
 }
 
-func (s *Server) findHTTPReadChannel(writeChan *ServerConn, tunnelID string) (*ServerConn, chan error) {
-	for readChan, readChanRes := range s.httpReadChannels {
-		if readChan.remoteAddr.IP.Equal(writeChan.remoteAddr.IP) &&
-			readChan.httpReadTunnelID == tunnelID {
-			return readChan, readChanRes
+func (s *Server) findOtherHTTPChannel(sc *ServerConn) *ServerConn {
+	for otherChannel := range s.httpChannels {
+		if otherChannel != sc &&
+			otherChannel.remoteAddr.IP.Equal(sc.remoteAddr.IP) &&
+			otherChannel.httpTunnelID == sc.httpTunnelID &&
+			otherChannel.httpIsPOST != sc.httpIsPOST {
+			return otherChannel
 		}
 	}
-	return nil, nil
+	return nil
 }
 
-func (s *Server) getMulticastIP() (net.IP, error) {
-	res := make(chan net.IP)
+func (s *Server) doAcquireMulticastIP(pair *ipPortPair) (net.IP, error) {
+	if pair != nil {
+		if _, inUse := s.multicastInUse[*pair]; inUse {
+			return nil, liberrors.ErrServerMulticastIPUnavailable("multicast IP and RTP port are already in use")
+		}
+
+		s.multicastInUse[*pair] = struct{}{}
+		return pair.ip.AsSlice(), nil
+	}
+
+	for ip := s.multicastLastIP; ; {
+		ip = ip.Next()
+		if !s.multicastNet.Contains(ip) {
+			ip = s.multicastNet.Addr()
+		}
+
+		candidate := ipPortPair{ip: ip, rtpPort: s.MulticastRTPPort}
+
+		if _, inUse := s.multicastInUse[candidate]; !inUse {
+			s.multicastLastIP = ip
+			s.multicastInUse[candidate] = struct{}{}
+			return ip.AsSlice(), nil
+		}
+
+		if ip == s.multicastLastIP {
+			return nil, liberrors.ErrServerMulticastIPUnavailable("multicast IP range is exhausted")
+		}
+	}
+}
+
+func (s *Server) acquireMulticastIP(ip net.IP, rtpPort int) (net.IP, error) {
+	var req serverAcquireMulticastIPReq
+	if ip != nil {
+		addr, ok := netip.AddrFromSlice(ip)
+		if !ok {
+			return nil, fmt.Errorf("invalid multicast IP: %v", ip)
+		}
+		req.pair = &ipPortPair{ip: addr.Unmap(), rtpPort: rtpPort}
+	}
+
+	req.res = make(chan serverAcquireMulticastIPRes)
 	select {
-	case s.chGetMulticastIP <- serverGetMulticastIPReq{res: res}:
-		return <-res, nil
+	case s.chAcquireMulticastIP <- req:
+		ret := <-req.res
+		return ret.ip, ret.err
 
 	case <-s.ctx.Done():
 		return nil, liberrors.ErrServerTerminated{}
+	}
+}
+
+func (s *Server) releaseMulticastIP(ip net.IP, rtpPort int) {
+	addr, _ := netip.AddrFromSlice(ip)
+	select {
+	case s.chReleaseMulticastIP <- ipPortPair{ip: addr, rtpPort: rtpPort}:
+	case <-s.ctx.Done():
 	}
 }
 
@@ -571,30 +637,11 @@ func (s *Server) closeSession(ss *ServerSession) {
 	}
 }
 
-func (s *Server) handleHTTPChannel(req serverHandleHTTPChannelReq) error {
-	req.res = make(chan error)
-
+func (s *Server) handleHTTPChannel(sc *ServerConn) {
 	select {
-	case s.chHandleHTTPChannel <- req:
+	case s.chHandleHTTPChannel <- sc:
 	case <-s.ctx.Done():
-		return fmt.Errorf("terminated")
 	}
-
-	if !req.write {
-		t := time.NewTimer(5 * time.Second)
-		defer t.Stop()
-
-		select {
-		case <-req.res: //nolint:errcheck
-		case <-req.sc.ctx.Done():
-			return fmt.Errorf("terminated")
-		case <-t.C:
-			return fmt.Errorf("did not found a corresponding HTTP POST request")
-		}
-		return errHTTPUpgraded
-	}
-
-	return <-req.res
 }
 
 func (s *Server) findOrCreateSession(req serverFindOrCreateSessionReq) (*ServerSession, error) {

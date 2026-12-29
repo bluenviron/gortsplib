@@ -2,6 +2,7 @@ package base
 
 import (
 	"bufio"
+	"encoding/binary"
 	"fmt"
 	"io"
 )
@@ -34,7 +35,7 @@ func (f *InterleavedFrame) Unmarshal(br *bufio.Reader) error {
 	}
 
 	// it's useless to check payloadLen since it's limited to 65535
-	payloadLen := int(uint16(header[2])<<8 | uint16(header[3]))
+	payloadLen := int(binary.BigEndian.Uint16(header[2:]))
 
 	f.Channel = int(header[1])
 	f.Payload = make([]byte, payloadLen)
@@ -54,9 +55,7 @@ func (f InterleavedFrame) MarshalTo(buf []byte) (int, error) {
 
 	pos += copy(buf[pos:], []byte{0x24, byte(f.Channel)})
 
-	payloadLen := len(f.Payload)
-	buf[pos] = byte(payloadLen >> 8)
-	buf[pos+1] = byte(payloadLen)
+	binary.BigEndian.PutUint16(buf[pos:], uint16(len(f.Payload)))
 	pos += 2
 
 	pos += copy(buf[pos:], f.Payload)

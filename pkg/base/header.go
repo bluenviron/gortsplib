@@ -147,9 +147,3 @@ func (h Header) marshalTo(buf []byte) int {
 
 	return pos
 }
-
-func (h Header) marshal() []byte {
-	buf := make([]byte, h.marshalSize())
-	h.marshalTo(buf)
-	return buf
-}

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
+	"github.com/bluenviron/gortsplib/v5/pkg/headers/internal"
 )
 
 // Session is a Session header.
@@ -40,7 +41,7 @@ func (h *Session) Unmarshal(v base.HeaderValue) error {
 
 	v0 = strings.TrimLeft(v0, " ")
 
-	kvs, err := keyValParse(v0, ';')
+	kvs, err := internal.KeyValParse(v0, ';')
 	if err != nil {
 		return err
 	}

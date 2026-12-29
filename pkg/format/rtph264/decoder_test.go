@@ -498,6 +498,45 @@ func TestDecodeErrorNALUSize(t *testing.T) {
 	require.EqualError(t, err, "NALU size (8388801) is too big, maximum is 8388608")
 }
 
+func TestDecodeErrorNALUSizeDiscardsBufferedAU(t *testing.T) {
+	d := &rtph264.Decoder{PacketizationMode: 1}
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{Timestamp: 1},
+		Payload: []byte{0x65, 0x88},
+	})
+	require.ErrorIs(t, err, rtph264.ErrMorePacketsNeeded)
+
+	seq := uint16(1)
+
+	for i := 0; ; i++ {
+		flags := byte(0)
+		if i == 0 {
+			flags = 0b10000000
+		}
+
+		_, err = d.Decode(&rtp.Packet{
+			Header:  rtp.Header{SequenceNumber: seq, Timestamp: 1},
+			Payload: append([]byte{byte(h264.NALUTypeFUA), flags}, bytes.Repeat([]byte{1}, 1400)...),
+		})
+		seq++
+
+		if !errors.Is(err, rtph264.ErrMorePacketsNeeded) {
+			require.ErrorContains(t, err, "is too big")
+			break
+		}
+	}
+
+	au, err := d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: seq, Timestamp: 1, Marker: true},
+		Payload: []byte{0x41, 0x99},
+	})
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{{0x41, 0x99}}, au)
+}
+
 func TestDecodeErrorNALUCount(t *testing.T) {
 	d := &rtph264.Decoder{PacketizationMode: 1}
 	err := d.Init()
@@ -524,9 +563,11 @@ func TestDecodeErrorEmptyFUA(t *testing.T) {
 	for _, ca := range []struct {
 		name string
 		pkts []*rtp.Packet
+		err  string
 	}{
 		{
 			name: "single fragment",
+			err:  "fragmented NALU doesn't contain any NALU",
 			pkts: []*rtp.Packet{{
 				Header:  rtp.Header{Marker: true},
 				Payload: []byte{0x1c, 0xc0, 0x00, 0x00, 0x01},
@@ -534,6 +575,7 @@ func TestDecodeErrorEmptyFUA(t *testing.T) {
 		},
 		{
 			name: "multiple fragments",
+			err:  "invalid FU-A packet (empty fragment)",
 			pkts: []*rtp.Packet{
 				{Header: rtp.Header{SequenceNumber: 1}, Payload: []byte{0x1c, 0x80, 0x00, 0x00, 0x01}},
 				{Header: rtp.Header{SequenceNumber: 2, Marker: true}, Payload: []byte{0x1c, 0x40}},
@@ -552,7 +594,7 @@ func TestDecodeErrorEmptyFUA(t *testing.T) {
 				if i != len(ca.pkts)-1 {
 					require.ErrorIs(t, err, rtph264.ErrMorePacketsNeeded)
 				} else {
-					require.EqualError(t, err, "fragmented NALU doesn't contain any NALU")
+					require.EqualError(t, err, ca.err)
 				}
 			}
 
@@ -590,7 +632,7 @@ func TestDecodeErrorEmptyFUAPreservesBufferedAU(t *testing.T) {
 		Payload: []byte{0x1c, 0x40},
 	})
 	require.Nil(t, au)
-	require.EqualError(t, err, "fragmented NALU doesn't contain any NALU")
+	require.EqualError(t, err, "invalid FU-A packet (empty fragment)")
 
 	au, err = d.Decode(&rtp.Packet{
 		Header:  rtp.Header{Timestamp: 2},
@@ -875,4 +917,48 @@ func FuzzDecoder(f *testing.F) {
 			e.Encode(au) //nolint:errcheck
 		}
 	})
+}
+
+func TestDecodeErrorEmptyContinuationFUA(t *testing.T) {
+	d := &rtph264.Decoder{PacketizationMode: 1}
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 1},
+		Payload: []byte{0x7c, 0x85, 0x11},
+	})
+	require.ErrorIs(t, err, rtph264.ErrMorePacketsNeeded)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 2},
+		Payload: []byte{0x7c, 0x05},
+	})
+	require.EqualError(t, err, "invalid FU-A packet (empty fragment)")
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 3},
+		Payload: []byte{0x7c, 0x05, 0x22},
+	})
+	require.EqualError(t, err, "invalid FU-A packet (non-starting)")
+}
+
+func TestDecode2TimestampOfPreviousAccessUnit(t *testing.T) {
+	d := &rtph264.Decoder{}
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, _, err = d.Decode2(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, SequenceNumber: 1, Timestamp: 1000},
+		Payload: []byte{0x01, 0x01},
+	})
+	require.Equal(t, rtph264.ErrMorePacketsNeeded, err)
+
+	au, ts, err := d.Decode2(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, SequenceNumber: 2, Timestamp: 2000, Marker: true},
+		Payload: []byte{0x01, 0x02},
+	})
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{{0x01, 0x01}}, au)
+	require.Equal(t, uint32(1000), ts)
 }

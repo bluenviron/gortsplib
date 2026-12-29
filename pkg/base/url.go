@@ -3,6 +3,7 @@ package base
 import (
 	"fmt"
 	"net/url"
+	"strings"
 )
 
 // supported schemas
@@ -18,17 +19,17 @@ type URL url.URL
 
 // ParseURL parses a RTSP URL.
 func ParseURL(s string) (*URL, error) {
+	if !strings.HasPrefix(s, schemeRTSP+"://") && !strings.HasPrefix(s, schemeRTSPS+"://") {
+		return nil, fmt.Errorf("unsupported scheme")
+	}
+
 	u, err := url.Parse(s)
 	if err != nil {
 		return nil, err
 	}
 
-	if u.Scheme != schemeRTSP && u.Scheme != schemeRTSPS {
-		return nil, fmt.Errorf("unsupported scheme '%s'", u.Scheme)
-	}
-
-	if u.Opaque != "" {
-		return nil, fmt.Errorf("URLs with opaque data are not supported")
+	if u.Hostname() == "" {
+		return nil, fmt.Errorf("URLs without hostnames are not supported")
 	}
 
 	if u.Fragment != "" {

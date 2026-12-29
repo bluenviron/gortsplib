@@ -1,19 +1,29 @@
 // Package writebuffer contains a function to set the write buffer size of a UDP socket.
+//
+// Deprecated: use udpbufsize instead.
 package writebuffer
 
-import "syscall"
+import (
+	"syscall"
 
-// SetWriteBuffer sets the write buffer size of the UDP connection and checks that it was set correctly.
-func SetWriteBuffer(pc PacketConn, size int) error {
-	rawConn, err := pc.SyscallConn()
-	if err != nil {
-		return err
-	}
-
-	return SetWriteBufferRaw(rawConn, size)
-}
+	"github.com/bluenviron/gortsplib/v5/pkg/udpbufsize"
+)
 
 // PacketConn is a packet connection.
-type PacketConn interface {
-	SyscallConn() (syscall.RawConn, error)
+//
+// Deprecated: use udpbufsize.PacketConn instead.
+type PacketConn = udpbufsize.PacketConn
+
+// SetWriteBuffer sets the write buffer size of the UDP connection and checks that it was set correctly.
+//
+// Deprecated: use udpbufsize.SetWriteSize instead.
+func SetWriteBuffer(pc PacketConn, size int) error {
+	return udpbufsize.SetWriteSize(pc, size)
+}
+
+// SetWriteBufferRaw sets the write buffer size of the raw UDP connection and checks that it was set correctly.
+//
+// Deprecated: use udpbufsize.SetWriteSizeRaw instead.
+func SetWriteBufferRaw(rc syscall.RawConn, size int) error {
+	return udpbufsize.SetWriteSizeRaw(rc, size)
 }

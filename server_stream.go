@@ -3,6 +3,7 @@ package gortsplib
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -42,7 +43,7 @@ func serverStreamExtractExistingSSRCs(medias map[*description.Media]*serverStrea
 	return ret
 }
 
-// StreamMediaMulticastParams used to request specific Multicast configuration for each media in a stream
+// StreamMediaMulticastParams specifies the multicast configuration for a media.
 type StreamMediaMulticastParams struct {
 	IP       net.IP
 	RTPPort  int
@@ -61,7 +62,7 @@ type ServerStream struct {
 	// Stream description.
 	Desc *description.Session
 
-	// (optional) Stream-specific Multicast settings.
+	// (optional) Stream-specific multicast settings.
 	MulticastParams map[*description.Media]StreamMediaMulticastParams
 
 	descMutex            sync.RWMutex
@@ -85,6 +86,28 @@ func (st *ServerStream) Initialize() error {
 	st.medias = make(map[*description.Media]*serverStreamMedia, len(st.Desc.Medias))
 
 	for i, medi := range st.Desc.Medias {
+		if params, ok := st.MulticastParams[medi]; ok {
+			if params.IP == nil || params.RTPPort == 0 || params.RTCPPort == 0 {
+				return fmt.Errorf("multicast parameters require an IP and non-zero RTP and RTCP ports")
+			}
+
+			err := validateMulticastPorts(params.RTPPort, params.RTCPPort)
+			if err != nil {
+				return err
+			}
+
+			ip, _ := netip.AddrFromSlice(params.IP)
+			ip = ip.Unmap()
+
+			if !ip.IsMulticast() {
+				return fmt.Errorf("invalid multicast IP: %v", params.IP)
+			}
+
+			if ip.Is6() && !ipv6MulticastRange.Contains(ip) {
+				return fmt.Errorf("IPv6 multicast IP must be within %s: %v", ipv6MulticastRange, ip)
+			}
+		}
+
 		localSSRCs, err := generateLocalSSRCs(
 			serverStreamExtractExistingSSRCs(st.medias),
 			medi.Formats,
@@ -128,7 +151,7 @@ func (st *ServerStream) Close() {
 
 // WritePacketRTP writes a RTP packet to all the readers of the stream.
 func (st *ServerStream) WritePacketRTP(medi *description.Media, pkt *rtp.Packet) error {
-	return st.WritePacketRTPWithNTP(medi, pkt, st.Server.timeNow())
+	return st.WritePacketRTPWithNTP(medi, pkt, st.Server.TimeNow())
 }
 
 // WritePacketRTPWithNTP writes a RTP packet to all the readers of the stream.
@@ -238,10 +261,7 @@ func (st *ServerStream) Stats() *ServerStreamStats {
 	}
 }
 
-func (st *ServerStream) readerAdd(
-	ss *ServerSession,
-	clientPorts *[2]int,
-) error {
+func (st *ServerStream) readerAdd(ss *ServerSession) error {
 	st.mutex.Lock()
 	defer st.mutex.Unlock()
 
@@ -249,48 +269,24 @@ func (st *ServerStream) readerAdd(
 		return liberrors.ErrServerStreamClosed{}
 	}
 
-	switch ss.setuppedTransport.Protocol {
-	case ProtocolUDP:
-		// check whether UDP ports and IP are already assigned to another reader
-		for r := range st.readers {
-			if r.setuppedTransport.Protocol == ProtocolUDP &&
-				r.author.ip().Equal(ss.author.ip()) &&
-				r.author.zone() == ss.author.zone() {
-				for _, rt := range r.setuppedMedias {
-					if rt.udpRTPReadPort == clientPorts[0] {
-						return liberrors.ErrServerUDPPortsAlreadyInUse{Port: rt.udpRTPReadPort}
-					}
-				}
-			}
-		}
-
-	case ProtocolUDPMulticast:
+	// allocate multicast writers of every track during the first SETUP.
+	if ss.setuppedTransport.Protocol == ProtocolUDPMulticast {
 		if st.multicastReaderCount == 0 {
 			for i, medi := range st.Desc.Medias {
 				ssm := st.medias[medi]
 
-				var ip net.IP
-				var rtpPort int
-				var rtcpPort int
+				params, hasMulticastParams := st.MulticastParams[ssm.media]
+				if !hasMulticastParams {
+					params.RTPPort = st.Server.MulticastRTPPort
+					params.RTCPPort = st.Server.MulticastRTCPPort
+				}
 
-				if params, ok := st.MulticastParams[ssm.media]; ok {
-					ip = params.IP
-					rtpPort = params.RTPPort
-					rtcpPort = params.RTCPPort
-				} else {
-					var err error
-					ip, err = st.Server.getMulticastIP()
-					if err != nil {
-						for _, prev := range st.Desc.Medias[:i] {
-							prevMedia := st.medias[prev]
-							prevMedia.multicastWriter.close()
-							prevMedia.multicastWriter = nil
-						}
-						return err
+				ip, err := st.Server.acquireMulticastIP(params.IP, params.RTPPort)
+				if err != nil {
+					for _, prev := range st.Desc.Medias[:i] {
+						st.closeMulticastWriter(st.medias[prev])
 					}
-
-					rtpPort = st.Server.MulticastRTPPort
-					rtcpPort = st.Server.MulticastRTCPPort
+					return err
 				}
 
 				smm := &serverMulticastWriterMedia{
@@ -302,26 +298,27 @@ func (st *ServerStream) readerAdd(
 					writeQueueSize:     st.Server.WriteQueueSize,
 					writeTimeout:       st.Server.WriteTimeout,
 					ip:                 ip,
-					rtpPort:            rtpPort,
-					rtcpPort:           rtcpPort,
+					rtpPort:            params.RTPPort,
+					rtcpPort:           params.RTCPPort,
 					srtpOutCtx:         ssm.srtpOutCtx,
 					onListenError:      st.Server.listenError,
 				}
-				err := smm.initialize()
+				err = smm.initialize()
 				if err != nil {
+					st.Server.releaseMulticastIP(ip, params.RTPPort)
+
 					for _, prev := range st.Desc.Medias[:i] {
-						prevMedia := st.medias[prev]
-						prevMedia.multicastWriter.close()
-						prevMedia.multicastWriter = nil
+						st.closeMulticastWriter(st.medias[prev])
 					}
 					return err
 				}
+
 				ssm.multicastWriter = smm
 
 				for _, ssf := range ssm.formats {
 					smf := &serverMulticastWriterFormat{
-						senderReportPeriod:       st.Server.senderReportPeriod,
-						timeNow:                  st.Server.timeNow,
+						senderReportPeriod:       st.Server.SenderReportPeriod,
+						timeNow:                  st.Server.TimeNow,
 						disableRTCPSenderReports: st.Server.DisableRTCPSenderReports,
 						smm:                      smm,
 						format:                   ssf.format,
@@ -338,6 +335,12 @@ func (st *ServerStream) readerAdd(
 	st.readers[ss] = struct{}{}
 
 	return nil
+}
+
+func (st *ServerStream) closeMulticastWriter(media *serverStreamMedia) {
+	media.multicastWriter.close()
+	st.Server.releaseMulticastIP(media.multicastWriter.ip, media.multicastWriter.rtpPort)
+	media.multicastWriter = nil
 }
 
 func (st *ServerStream) readerRemove(ss *ServerSession) {
@@ -358,8 +361,7 @@ func (st *ServerStream) readerRemoveUnsafe(ss *ServerSession) {
 		st.multicastReaderCount--
 		if st.multicastReaderCount == 0 {
 			for _, media := range st.medias {
-				media.multicastWriter.close()
-				media.multicastWriter = nil
+				st.closeMulticastWriter(media)
 			}
 		}
 	}
@@ -375,9 +377,8 @@ func (st *ServerStream) readerSetActive(ss *ServerSession) {
 
 	if ss.setuppedTransport.Protocol == ProtocolUDPMulticast {
 		for medi, sm := range ss.setuppedMedias {
-			streamMedia := st.medias[medi]
-			streamMedia.multicastWriter.rtcpl.addClient(
-				ss.author.ip(), streamMedia.multicastWriter.rtcpl.port(), sm.readPacketRTCPUDPPlay)
+			rtcpListener := st.medias[medi].multicastWriter.rtcpl
+			rtcpListener.activateSharedClient(ss.author.ipAddr(), ss, sm.readPacketRTCPUDPPlay)
 		}
 	} else {
 		st.activeUnicastReaders[ss] = struct{}{}
@@ -398,8 +399,7 @@ func (st *ServerStream) readerSetInactive(ss *ServerSession) {
 func (st *ServerStream) readerSetInactiveUnsafe(ss *ServerSession) {
 	if ss.setuppedTransport.Protocol == ProtocolUDPMulticast {
 		for medi := range ss.setuppedMedias {
-			streamMedia := st.medias[medi]
-			streamMedia.multicastWriter.rtcpl.removeClient(ss.author.ip(), streamMedia.multicastWriter.rtcpl.port())
+			st.medias[medi].multicastWriter.rtcpl.removeSharedClient(ss.author.ipAddr(), ss)
 		}
 	} else {
 		delete(st.activeUnicastReaders, ss)
@@ -407,13 +407,13 @@ func (st *ServerStream) readerSetInactiveUnsafe(ss *ServerSession) {
 }
 
 func (st *ServerStream) descForDescribe(
-	multicast bool,
+	multicastIP netip.Addr,
 	backChannels bool,
 ) (*description.Session, error) {
 	out := &description.Session{
-		Title:     st.Desc.Title,
-		Multicast: multicast,
-		FECGroups: st.Desc.FECGroups,
+		Title:       st.Desc.Title,
+		MulticastIP: multicastIP,
+		FECGroups:   st.Desc.FECGroups,
 	}
 
 	st.descMutex.RLock()
@@ -426,7 +426,7 @@ func (st *ServerStream) descForDescribe(
 			var keyMgmtMikey *mikey.Message
 			if st.Server.TLSConfig != nil {
 				var err error
-				keyMgmtMikey, err = contextToMikey(sm.srtpOutCtx)
+				keyMgmtMikey, err = sm.srtpOutCtx.ToMIKEY()
 				if err != nil {
 					return nil, err
 				}
@@ -448,6 +448,7 @@ func (st *ServerStream) descForDescribe(
 			out.Medias = append(out.Medias, &description.Media{
 				Type:          medi.Type,
 				ID:            medi.ID,
+				Language:      medi.Language,
 				IsBackChannel: medi.IsBackChannel,
 				// we have to use trackID=number in order to support clients
 				// like the Grandstream GXV3500.

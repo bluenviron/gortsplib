@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpmjpeg"
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpmjpeg/internal"
 )
 
 func TestDecode(t *testing.T) {
@@ -288,4 +289,50 @@ func FuzzDecoder(f *testing.F) {
 			e.Encode(img) //nolint:errcheck
 		}
 	})
+}
+
+func mjpegPacket(seq uint16, offset int, data []byte) *rtp.Packet {
+	head := internal.HeaderJPEG{
+		FragmentOffset: uint32(offset),
+		Quantization:   50,
+		Width:          64,
+		Height:         64,
+	}
+	return &rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: seq, Timestamp: 1},
+		Payload: append(head.Marshal(nil), data...),
+	}
+}
+
+func TestDecodeErrorEmptyContinuation(t *testing.T) {
+	var d rtpmjpeg.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(mjpegPacket(1, 0, []byte{1, 2, 3}))
+	require.ErrorIs(t, err, rtpmjpeg.ErrMorePacketsNeeded)
+
+	_, err = d.Decode(mjpegPacket(2, 3, nil))
+	require.EqualError(t, err, "empty fragment")
+}
+
+func TestDecodeErrorImageTooBig(t *testing.T) {
+	var d rtpmjpeg.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	chunk := make([]byte, 1400)
+
+	_, err = d.Decode(mjpegPacket(0, 0, chunk))
+	require.ErrorIs(t, err, rtpmjpeg.ErrMorePacketsNeeded)
+
+	for i := 1; i < 10000; i++ {
+		_, err = d.Decode(mjpegPacket(uint16(i), i*len(chunk), chunk))
+		if !errors.Is(err, rtpmjpeg.ErrMorePacketsNeeded) {
+			require.ErrorContains(t, err, "image size")
+			return
+		}
+	}
+
+	t.Fatal("size limit not enforced")
 }

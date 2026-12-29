@@ -10,6 +10,7 @@ import (
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 
+	"github.com/bluenviron/gortsplib/v5/internal/srtpcontext"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
@@ -142,8 +143,8 @@ type clientMedia struct {
 	udpRTCPListener *clientUDPListener
 	tcpChannel      int
 	localSSRCs      map[uint8]uint32
-	srtpInCtx       *wrappedSRTPContext
-	srtpOutCtx      *wrappedSRTPContext
+	srtpInCtx       *srtpcontext.Context
+	srtpOutCtx      *srtpcontext.Context
 
 	onPacketRTCP           OnPacketRTCPFunc
 	formats                map[uint8]*clientFormat
@@ -272,7 +273,7 @@ func (cm *clientMedia) findFormatByLocalSSRC(ssrc uint32) *clientFormat {
 func (cm *clientMedia) decodeRTP(payload []byte, header *rtp.Header, headerSize int) (*rtp.Packet, error) {
 	if cm.srtpInCtx != nil {
 		var err error
-		payload, err = cm.srtpInCtx.decryptRTP(payload, payload, header)
+		payload, err = cm.srtpInCtx.DecryptRTP(payload, payload, header)
 		if err != nil {
 			return nil, err
 		}
@@ -284,7 +285,7 @@ func (cm *clientMedia) decodeRTP(payload []byte, header *rtp.Header, headerSize 
 func (cm *clientMedia) decodeRTCP(payload []byte) ([]rtcp.Packet, error) {
 	if cm.srtpInCtx != nil {
 		var err error
-		payload, err = cm.srtpInCtx.decryptRTCP(payload, payload, nil)
+		payload, err = cm.srtpInCtx.DecryptRTCP(payload, payload, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -322,7 +323,7 @@ func (cm *clientMedia) readPacketRTCPPlay(payload []byte) bool {
 		return false
 	}
 
-	now := cm.c.timeNow()
+	now := cm.c.TimeNow()
 
 	cm.rtcpPacketsReceived.Add(uint64(len(packets)))
 
@@ -368,7 +369,7 @@ func (cm *clientMedia) readPacketRTCPRecord(payload []byte) bool {
 func (cm *clientMedia) readPacketRTPTCPPlay(payload []byte) bool {
 	cm.bytesReceived.Add(uint64(len(payload)))
 
-	now := cm.c.timeNow()
+	now := cm.c.TimeNow()
 
 	return cm.readPacketRTP(payload, now)
 }
@@ -407,7 +408,7 @@ func (cm *clientMedia) readPacketRTPUDPPlay(payload []byte) bool {
 		return false
 	}
 
-	return cm.readPacketRTP(payload, cm.c.timeNow())
+	return cm.readPacketRTP(payload, cm.c.TimeNow())
 }
 
 func (cm *clientMedia) readPacketRTCPUDPPlay(payload []byte) bool {
@@ -463,7 +464,7 @@ func (cm *clientMedia) writePacketRTCP(pkt rtcp.Packet) error {
 
 	if cm.srtpOutCtx != nil {
 		encr := make([]byte, cm.c.MaxPacketSize)
-		encr, err = cm.srtpOutCtx.encryptRTCP(encr, buf, nil)
+		encr, err = cm.srtpOutCtx.EncryptRTCP(encr, buf, nil)
 		if err != nil {
 			return err
 		}

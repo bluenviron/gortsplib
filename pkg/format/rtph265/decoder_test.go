@@ -314,6 +314,48 @@ func TestDecodeErrorNALUSize(t *testing.T) {
 	require.EqualError(t, err, "NALU size (8388802) is too big, maximum is 8388608")
 }
 
+func TestDecodeErrorNALUSizeDiscardsBufferedAU(t *testing.T) {
+	var d rtph265.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{Timestamp: 1},
+		Payload: []byte{byte(h265.NALUType_TRAIL_R << 1), 0x01, 0x88},
+	})
+	require.ErrorIs(t, err, rtph265.ErrMorePacketsNeeded)
+
+	seq := uint16(1)
+
+	for i := 0; ; i++ {
+		flags := byte(0)
+		if i == 0 {
+			flags = 0b10000000
+		}
+
+		_, err = d.Decode(&rtp.Packet{
+			Header: rtp.Header{SequenceNumber: seq, Timestamp: 1},
+			Payload: append(
+				[]byte{byte(h265.NALUType_FragmentationUnit << 1), 0, flags},
+				bytes.Repeat([]byte{1}, 1400)...,
+			),
+		})
+		seq++
+
+		if !errors.Is(err, rtph265.ErrMorePacketsNeeded) {
+			require.ErrorContains(t, err, "is too big")
+			break
+		}
+	}
+
+	au, err := d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: seq, Timestamp: 1, Marker: true},
+		Payload: []byte{byte(h265.NALUType_TRAIL_R << 1), 0x01, 0x99},
+	})
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{{byte(h265.NALUType_TRAIL_R << 1), 0x01, 0x99}}, au)
+}
+
 func TestDecodeErrorNALUCount(t *testing.T) {
 	var d rtph265.Decoder
 	err := d.Init()
@@ -353,7 +395,7 @@ func TestDecodeErrorEmptyFU(t *testing.T) {
 		Payload: []byte{0x62, 0x00, 0x40},
 	})
 	require.Nil(t, au)
-	require.EqualError(t, err, "fragmented NALU doesn't contain any NALU")
+	require.EqualError(t, err, "invalid fragmentation unit (empty fragment)")
 
 	au, err = d.Decode(&rtp.Packet{
 		Header:  rtp.Header{Marker: true},
@@ -386,7 +428,7 @@ func TestDecodeErrorEmptyFUPreservesBufferedAU(t *testing.T) {
 		Payload: []byte{0x62, 0x00, 0x40},
 	})
 	require.Nil(t, au)
-	require.EqualError(t, err, "fragmented NALU doesn't contain any NALU")
+	require.EqualError(t, err, "invalid fragmentation unit (empty fragment)")
 
 	au, err = d.Decode(&rtp.Packet{
 		Header:  rtp.Header{Marker: true},
@@ -650,4 +692,78 @@ func FuzzDecoder(f *testing.F) {
 			e.Encode(au) //nolint:errcheck
 		}
 	})
+}
+
+func TestDecodeSplitByTimestampWithoutMarker(t *testing.T) {
+	var d rtph265.Decoder
+	err := d.Init()
+	require.NoError(t, err)
+
+	for i := range 3 * h265.MaxNALUsPerAccessUnit {
+		nalu := []byte{0x02, 0x01, byte(i)}
+
+		au, err2 := d.Decode(&rtp.Packet{
+			Header: rtp.Header{
+				Version:        2,
+				Marker:         false,
+				PayloadType:    96,
+				SequenceNumber: uint16(i),
+				Timestamp:      uint32(1000 + i*3600),
+				SSRC:           0x9dbb7812,
+			},
+			Payload: nalu,
+		})
+
+		if i == 0 {
+			require.Equal(t, rtph265.ErrMorePacketsNeeded, err2)
+			continue
+		}
+
+		require.NoError(t, err2)
+		require.Equal(t, [][]byte{{0x02, 0x01, byte(i - 1)}}, au)
+	}
+}
+
+func TestDecodeErrorEmptyContinuationFU(t *testing.T) {
+	d := &rtph265.Decoder{}
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 1},
+		Payload: []byte{0x62, 0x01, 0x93, 0x11},
+	})
+	require.ErrorIs(t, err, rtph265.ErrMorePacketsNeeded)
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 2},
+		Payload: []byte{0x62, 0x01, 0x13},
+	})
+	require.EqualError(t, err, "invalid fragmentation unit (empty fragment)")
+
+	_, err = d.Decode(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 3},
+		Payload: []byte{0x62, 0x01, 0x13, 0x22},
+	})
+	require.EqualError(t, err, "invalid fragmentation unit (non-starting)")
+}
+
+func TestDecode2TimestampOfPreviousAccessUnit(t *testing.T) {
+	d := &rtph265.Decoder{}
+	err := d.Init()
+	require.NoError(t, err)
+
+	_, _, err = d.Decode2(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, SequenceNumber: 1, Timestamp: 1000},
+		Payload: []byte{0x02, 0x01, 0x01},
+	})
+	require.Equal(t, rtph265.ErrMorePacketsNeeded, err)
+
+	au, ts, err := d.Decode2(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, SequenceNumber: 2, Timestamp: 2000, Marker: true},
+		Payload: []byte{0x02, 0x01, 0x02},
+	})
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{{0x02, 0x01, 0x01}}, au)
+	require.Equal(t, uint32(1000), ts)
 }
