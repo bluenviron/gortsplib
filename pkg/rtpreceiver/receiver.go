@@ -33,6 +33,18 @@ type Receiver struct {
 	// It defaults to 64.
 	BufferSize int
 
+	// Maximum time a missing packet is waited for.
+	// When the oldest packet waiting in the reordering buffer has been
+	// buffered for longer than this duration, the packets before it are
+	// considered lost and the buffered packets are released, even if the
+	// buffer is not full. This makes the maximum latency added by reordering
+	// independent of the packet rate, and allows to use a large BufferSize
+	// (to accept late retransmissions) without stalling the stream for the
+	// time needed to fill the buffer when a packet is really lost.
+	// It is used only when UnrealiableTransport is enabled.
+	// It defaults to 0 (disabled, packets are released only when the buffer is full).
+	MaxReorderDelay time.Duration
+
 	// Period of RTCP receiver reports.
 	Period time.Duration
 
@@ -48,6 +60,7 @@ type Receiver struct {
 	firstRTPPacketReceived     bool
 	timeInitialized            bool
 	buffer                     []*rtp.Packet
+	bufferTime                 []time.Time
 	absPos                     uint16
 	negativeCount              int
 	sequenceNumberCycles       uint16
@@ -89,8 +102,15 @@ func (rr *Receiver) Initialize() error {
 		return fmt.Errorf("BufferSize must be a power of two")
 	}
 
+	if rr.MaxReorderDelay < 0 {
+		return fmt.Errorf("invalid MaxReorderDelay")
+	}
+
 	if rr.UnrealiableTransport {
 		rr.buffer = make([]*rtp.Packet, rr.BufferSize)
+		if rr.MaxReorderDelay != 0 {
+			rr.bufferTime = make([]time.Time, rr.BufferSize)
+		}
 	}
 
 	rr.terminate = make(chan struct{})
@@ -217,12 +237,31 @@ func (rr *Receiver) ProcessPacket2(
 	var lost uint64
 
 	if rr.UnrealiableTransport {
-		pkts, lost = rr.reorder(pkt)
+		pkts, lost = rr.reorder(pkt, system)
 	} else {
 		pkts = []*rtp.Packet{pkt}
 		lost = uint64(pkt.SequenceNumber - rr.lastSequenceNumber - 1)
 	}
 
+	rr.account(pkts, lost, system, ptsEqualsDTS)
+
+	if rr.MaxReorderDelay != 0 {
+		for {
+			expired, expiredLost := rr.expire(system)
+			if len(expired) == 0 {
+				break
+			}
+			rr.account(expired, expiredLost, system, ptsEqualsDTS)
+			pkts = append(pkts, expired...)
+			lost += expiredLost
+		}
+	}
+
+	return pkts, lost
+}
+
+// account updates statistics with packets released in order by the reorderer.
+func (rr *Receiver) account(pkts []*rtp.Packet, lost uint64, system time.Time, ptsEqualsDTS bool) {
 	rr.lost += lost
 	rr.lostSinceReport += lost
 	rr.received += uint64(len(pkts))
@@ -254,11 +293,9 @@ func (rr *Receiver) ProcessPacket2(
 			rr.lastSystem = system
 		}
 	}
-
-	return pkts, lost
 }
 
-func (rr *Receiver) reorder(pkt *rtp.Packet) ([]*rtp.Packet, uint64) {
+func (rr *Receiver) reorder(pkt *rtp.Packet, system time.Time) ([]*rtp.Packet, uint64) {
 	relPos := int16(pkt.SequenceNumber - rr.lastSequenceNumber - 1)
 
 	// packet is a duplicate or has been sent
@@ -324,6 +361,9 @@ func (rr *Receiver) reorder(pkt *rtp.Packet) ([]*rtp.Packet, uint64) {
 
 		// put current packet in buffer
 		rr.buffer[p] = pkt
+		if rr.bufferTime != nil {
+			rr.bufferTime[p] = system
+		}
 		return nil, 0
 	}
 
@@ -351,6 +391,45 @@ func (rr *Receiver) reorder(pkt *rtp.Packet) ([]*rtp.Packet, uint64) {
 	}
 
 	return ret, 0
+}
+
+// expire gives up waiting for the missing packets in front of the buffer
+// if the packets waiting behind them have been buffered for longer than
+// MaxReorderDelay. It returns the released packets and the number of lost packets.
+func (rr *Receiver) expire(system time.Time) ([]*rtp.Packet, uint64) {
+	mask := uint16(len(rr.buffer)) - 1
+
+	first := -1
+	var oldest time.Time
+
+	for i := 0; i < len(rr.buffer); i++ {
+		p := (rr.absPos + uint16(i)) & mask
+		if rr.buffer[p] == nil {
+			continue
+		}
+		if first < 0 {
+			first = i
+			oldest = rr.bufferTime[p]
+		} else if rr.bufferTime[p].Before(oldest) {
+			oldest = rr.bufferTime[p]
+		}
+	}
+
+	if first < 0 || system.Sub(oldest) < rr.MaxReorderDelay {
+		return nil, 0
+	}
+
+	// skip missing packets
+	rr.absPos = (rr.absPos + uint16(first)) & mask
+
+	var ret []*rtp.Packet
+	for rr.buffer[rr.absPos] != nil {
+		ret = append(ret, rr.buffer[rr.absPos])
+		rr.buffer[rr.absPos] = nil
+		rr.absPos = (rr.absPos + 1) & mask
+	}
+
+	return ret, uint64(first)
 }
 
 // ProcessSenderReport processes an inbound RTCP sender report.

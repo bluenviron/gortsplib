@@ -1148,3 +1148,198 @@ func TestUnrealiableCustomBufferSize(t *testing.T) {
 		TotalLost:          130,
 	}, stats)
 }
+
+func seqPkt(seq uint16) *rtp.Packet {
+	return &rtp.Packet{
+		Header:  rtp.Header{Version: 2, SequenceNumber: seq, Timestamp: uint32(seq) * 10, SSRC: 0x65f83afb},
+		Payload: []byte{1},
+	}
+}
+
+func seqs(pkts []*rtp.Packet) []uint16 {
+	ret := make([]uint16, 0, len(pkts))
+	for _, p := range pkts {
+		ret = append(ret, p.SequenceNumber)
+	}
+	return ret
+}
+
+func TestMaxReorderDelayInvalid(t *testing.T) {
+	rr := &rtpreceiver.Receiver{
+		UnrealiableTransport: true,
+		MaxReorderDelay:      -time.Second,
+		Period:               time.Second,
+	}
+	require.EqualError(t, rr.Initialize(), "invalid MaxReorderDelay")
+}
+
+// without MaxReorderDelay, a lost packet stalls the stream until the buffer is full.
+func TestUnrealiableLostPacketStallsWithoutMaxReorderDelay(t *testing.T) {
+	rr := &rtpreceiver.Receiver{
+		ClockRate:            90000,
+		UnrealiableTransport: true,
+		BufferSize:           64,
+		Period:               time.Second,
+	}
+	require.NoError(t, rr.Initialize())
+	defer rr.Close()
+
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	rr.ProcessPacket2(seqPkt(1), now, true)
+
+	for i := uint16(3); i < 30; i++ {
+		now = now.Add(10 * time.Millisecond)
+		pkts, _ := rr.ProcessPacket2(seqPkt(i), now, true)
+		require.Empty(t, pkts)
+	}
+}
+
+func TestMaxReorderDelayReleasesAfterDelay(t *testing.T) {
+	rr := &rtpreceiver.Receiver{
+		ClockRate:            90000,
+		UnrealiableTransport: true,
+		BufferSize:           2048,
+		MaxReorderDelay:      100 * time.Millisecond,
+		Period:               time.Second,
+	}
+	require.NoError(t, rr.Initialize())
+	defer rr.Close()
+
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	rr.ProcessPacket2(seqPkt(1), now, true)
+
+	// packet 2 is missing. packet 3 is buffered at t=20ms.
+	for i := uint16(3); i < 12; i++ {
+		now = now.Add(10 * time.Millisecond)
+		pkts, lost := rr.ProcessPacket2(seqPkt(i), now, true)
+		require.Empty(t, pkts)
+		require.Equal(t, uint64(0), lost)
+	}
+
+	// packet 3 was buffered at t=20ms. at t=120ms the gap is abandoned.
+	now = time.Date(2026, 1, 1, 0, 0, 0, 120*1e6, time.UTC)
+	pkts, lost := rr.ProcessPacket2(seqPkt(12), now, true)
+	require.Equal(t, []uint16{3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, seqs(pkts))
+	require.Equal(t, uint64(1), lost)
+
+	st := rr.Stats()
+	require.Equal(t, uint64(1), st.Lost)
+	require.Equal(t, uint64(12), st.Received+st.Lost)
+	require.Equal(t, uint16(12), st.LastSequenceNumber)
+
+	// stream continues normally
+	pkts, lost = rr.ProcessPacket2(seqPkt(13), now, true)
+	require.Equal(t, []uint16{13}, seqs(pkts))
+	require.Equal(t, uint64(0), lost)
+}
+
+// a retransmission that is late by more than the default buffer size
+// is recovered, since the delay is bounded by time and not by packet count.
+func TestMaxReorderDelayLateRetransmission(t *testing.T) {
+	rr := &rtpreceiver.Receiver{
+		ClockRate:            90000,
+		UnrealiableTransport: true,
+		BufferSize:           2048,
+		MaxReorderDelay:      200 * time.Millisecond,
+		Period:               time.Second,
+	}
+	require.NoError(t, rr.Initialize())
+	defer rr.Close()
+
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	rr.ProcessPacket2(seqPkt(1), now, true)
+
+	var out []uint16
+	for i := uint16(3); i <= 200; i++ { // 198 packets (> 64) after the gap
+		now = now.Add(time.Millisecond)
+		pkts, lost := rr.ProcessPacket2(seqPkt(i), now, true)
+		require.Empty(t, pkts)
+		require.Equal(t, uint64(0), lost)
+	}
+
+	pkts, lost := rr.ProcessPacket2(seqPkt(2), now, true)
+	out = seqs(pkts)
+	require.Equal(t, uint64(0), lost)
+	require.Len(t, out, 199)
+	for i, s := range out {
+		require.Equal(t, uint16(i+2), s)
+	}
+	require.Equal(t, uint64(0), rr.Stats().Lost)
+}
+
+func TestMaxReorderDelayMultipleGaps(t *testing.T) {
+	rr := &rtpreceiver.Receiver{
+		ClockRate:            90000,
+		UnrealiableTransport: true,
+		BufferSize:           64,
+		MaxReorderDelay:      100 * time.Millisecond,
+		Period:               time.Second,
+	}
+	require.NoError(t, rr.Initialize())
+	defer rr.Close()
+
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	rr.ProcessPacket2(seqPkt(1), t0, true)
+	// gaps: 2, 4-5. packets 3 and 6 are waiting.
+	rr.ProcessPacket2(seqPkt(3), t0.Add(10*time.Millisecond), true)
+	rr.ProcessPacket2(seqPkt(6), t0.Add(20*time.Millisecond), true)
+
+	// oldest waiting (3) expires at 110ms: 3 is released, then 6 is still
+	// waiting behind 4-5 for its own 100ms (since it is the oldest remaining
+	// only after 3 is gone, it has been waiting since 20ms, not expired yet).
+	pkts, lost := rr.ProcessPacket2(seqPkt(7), t0.Add(115*time.Millisecond), true)
+	require.Equal(t, []uint16{3}, seqs(pkts))
+	require.Equal(t, uint64(1), lost)
+
+	// at 125ms packet 6 has waited >100ms
+	pkts, lost = rr.ProcessPacket2(seqPkt(8), t0.Add(125*time.Millisecond), true)
+	require.Equal(t, []uint16{6, 7, 8}, seqs(pkts))
+	require.Equal(t, uint64(2), lost)
+	require.Equal(t, uint64(3), rr.Stats().Lost)
+}
+
+func TestMaxReorderDelaySequenceNumberOverflow(t *testing.T) {
+	rr := &rtpreceiver.Receiver{
+		ClockRate:            90000,
+		UnrealiableTransport: true,
+		BufferSize:           64,
+		MaxReorderDelay:      50 * time.Millisecond,
+		Period:               time.Second,
+	}
+	require.NoError(t, rr.Initialize())
+	defer rr.Close()
+
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	rr.ProcessPacket2(seqPkt(0xFFFD), t0, true)
+	// 0xFFFE missing
+	rr.ProcessPacket2(seqPkt(0xFFFF), t0.Add(time.Millisecond), true)
+	rr.ProcessPacket2(seqPkt(0), t0.Add(2*time.Millisecond), true)
+	pkts, lost := rr.ProcessPacket2(seqPkt(1), t0.Add(60*time.Millisecond), true)
+	require.Equal(t, []uint16{0xFFFF, 0, 1}, seqs(pkts))
+	require.Equal(t, uint64(1), lost)
+	require.Equal(t, uint16(1), rr.Stats().LastSequenceNumber)
+}
+
+// a gap that is abandoned must not be filled afterwards by a packet that arrives too late.
+func TestMaxReorderDelayTooLatePacketDiscarded(t *testing.T) {
+	rr := &rtpreceiver.Receiver{
+		ClockRate:            90000,
+		UnrealiableTransport: true,
+		BufferSize:           64,
+		MaxReorderDelay:      50 * time.Millisecond,
+		Period:               time.Second,
+	}
+	require.NoError(t, rr.Initialize())
+	defer rr.Close()
+
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	rr.ProcessPacket2(seqPkt(1), t0, true)
+	rr.ProcessPacket2(seqPkt(3), t0.Add(time.Millisecond), true)
+	pkts, _ := rr.ProcessPacket2(seqPkt(4), t0.Add(60*time.Millisecond), true)
+	require.Equal(t, []uint16{3, 4}, seqs(pkts))
+
+	pkts, lost := rr.ProcessPacket2(seqPkt(2), t0.Add(70*time.Millisecond), true)
+	require.Empty(t, pkts)
+	require.Equal(t, uint64(0), lost)
+	require.Equal(t, uint64(1), rr.Stats().Lost)
+}
