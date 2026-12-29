@@ -119,6 +119,8 @@ type SessionStats struct {
 	// media statistics
 	Medias map[*description.Media]SessionStatsMedia
 
+	// deprecated fields
+
 	// Deprecated: use InboundRTPPacketsJitterUs. This averages RTP clock ticks
 	// across formats and is not meaningful when their clock rates differ.
 	InboundRTPPacketsJitter float64
@@ -214,7 +216,7 @@ func sessionStatsFromMedias(mediaStats map[*description.Media]SessionStatsMedia)
 		OutboundRTPPacketsReportedLost: outboundRTPPacketsReportedLost,
 		OutboundRTCPPackets:            outboundRTCPPackets,
 		Medias:                         mediaStats,
-		// deprecated
+		// deprecated fields
 		InboundRTPPacketsJitter: inboundRTPPacketsJitter,
 		BytesReceived:           inboundBytes,
 		BytesSent:               outboundBytes,
