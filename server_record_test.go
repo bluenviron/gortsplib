@@ -2029,3 +2029,135 @@ func TestServerRecordRTCPReport(t *testing.T) {
 		ProfileExtensions: []uint8{},
 	}, rr)
 }
+
+func TestServerRecordSessionStatsJitter(t *testing.T) {
+	announced := make(chan *gortsplib.ServerSession, 1)
+	received := make(chan struct{}, 1)
+	var addr string
+	// Fix the arrival time so that only RTP timestamp changes contribute to jitter.
+	now := time.Now()
+	s := &gortsplib.Server{
+		RTSPAddress: "127.0.0.1:0",
+		Listen: func(network, address string) (net.Listener, error) {
+			l, err := net.Listen(network, address)
+			if err == nil {
+				addr = l.Addr().String()
+			}
+			return l, err
+		},
+		TimeNow: func() time.Time { return now },
+		Handler: &testServerHandler{
+			onAnnounce: func(ctx *gortsplib.ServerHandlerOnAnnounceCtx) (*base.Response, error) {
+				announced <- ctx.Session
+				return &base.Response{StatusCode: base.StatusOK}, nil
+			},
+			onSetup: func(_ *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
+				return &base.Response{StatusCode: base.StatusOK}, nil, nil
+			},
+			onRecord: func(ctx *gortsplib.ServerHandlerOnRecordCtx) (*base.Response, error) {
+				ctx.Session.OnPacketRTPAny(func(_ *description.Media, _ format.Format, _ *rtp.Packet) {
+					received <- struct{}{}
+				})
+				return &base.Response{StatusCode: base.StatusOK}, nil
+			},
+		},
+	}
+	require.NoError(t, s.Start())
+	defer s.Close()
+
+	video := &description.Media{
+		Type:    description.MediaTypeVideo,
+		Formats: []format.Format{&format.H264{PayloadTyp: 96, PacketizationMode: 1}},
+	}
+	audio := &description.Media{
+		Type: description.MediaTypeAudio,
+		Formats: []format.Format{
+			&format.Opus{PayloadTyp: 97, ChannelCount: 2},
+			&format.G711{MULaw: true, SampleRate: 8000, ChannelCount: 1},
+		},
+	}
+	unknown := &format.Generic{PayloadTyp: 98}
+	require.NoError(t, unknown.Init())
+	application := &description.Media{
+		Type:    description.MediaTypeApplication,
+		Formats: []format.Format{unknown},
+	}
+	desc := &description.Session{Medias: []*description.Media{video, audio, application}}
+
+	c := gortsplib.Client{Scheme: "rtsp", Host: addr, Protocol: new(gortsplib.ProtocolTCP)}
+	require.NoError(t, c.Start())
+	defer c.Close()
+
+	u := mustParseURL("rtsp://" + addr + "/teststream")
+	_, err := c.Announce(u, desc)
+	require.NoError(t, err)
+	session := <-announced
+
+	checkStats := func(packets uint64, jitterUs *float64, rawJitter float64) {
+		t.Helper()
+
+		stats := session.Stats()
+		require.Equal(t, packets, stats.InboundRTPPackets)
+		if jitterUs == nil {
+			require.Nil(t, stats.InboundRTPPacketsJitterUs)
+		} else {
+			require.NotNil(t, stats.InboundRTPPacketsJitterUs)
+			require.InDelta(t, *jitterUs, *stats.InboundRTPPacketsJitterUs, 0.001)
+		}
+		require.InDelta(t, rawJitter, stats.InboundRTPPacketsJitter, 0.001)
+		require.Equal(t, stats.InboundRTPPacketsJitter, stats.RTPPacketsJitter)
+	}
+
+	// No formats have been set up yet.
+	checkStats(0, nil, 0)
+
+	require.NoError(t, c.SetupAll(u, desc.Medias))
+	_, err = c.Record()
+	require.NoError(t, err)
+
+	// Formats are set up but none have received traffic.
+	checkStats(0, nil, 0)
+
+	seq := make(map[uint8]uint16)
+	sendRTP := func(media *description.Media, pt uint8, timestamps ...uint32) {
+		t.Helper()
+
+		for _, timestamp := range timestamps {
+			seq[pt]++
+			require.NoError(t, c.WritePacketRTP(media, &rtp.Packet{
+				Header: rtp.Header{
+					Version:        2,
+					PayloadType:    pt,
+					SequenceNumber: seq[pt],
+					Timestamp:      timestamp,
+				},
+				Payload: []byte{0x65, 0x01}, // IDR for H264, opaque for the other formats.
+			}))
+			select {
+			case <-received:
+			case <-time.After(2 * time.Second):
+				t.Fatal("server did not receive RTP")
+			}
+		}
+	}
+
+	// A received packet makes a zero jitter measurement available.
+	sendRTP(video, 96, 0)
+	checkStats(1, new(float64(0)), 0)
+
+	// H264 contributes 900 ticks (10 ms). Idle formats affect only the legacy mean.
+	sendRTP(video, 96, 14400, 15300)
+	checkStats(3, new(float64(10_000)), 225)
+
+	// Opus contributes 960 ticks (20 ms), weighted equally despite fewer packets.
+	sendRTP(audio, 97, 0, 15360)
+	checkStats(5, new(float64(15_000)), 465)
+
+	// G711 contributes 240 ticks (30 ms), as a separate format in the same media.
+	sendRTP(audio, 0, 0, 3840)
+	checkStats(7, new(float64(20_000)), 525)
+
+	// An active format with no clock rate makes the normalized mean unavailable.
+	sendRTP(application, 98, 0)
+	checkStats(8, nil, 525)
+}
