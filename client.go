@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -43,6 +44,12 @@ import (
 const (
 	clientUserAgent    = "gortsplib"
 	clientMaxRedirects = 10
+)
+
+var (
+	errClientSetupRetryWithTCP          = errors.New("retry with TCP")
+	errClientSetupRetryWithTCPReconnect = errors.New("retry with TCP and new conn")
+	errClientSetupRetryWithAxisKeyMgmt  = errors.New("retry with Axis key mgmt")
 )
 
 func generateLocalSSRCs(existing []uint32, formats []format.Format) (map[uint8]uint32, error) {
@@ -639,6 +646,7 @@ type Client struct {
 	lastDescribeDesc      *description.Session
 	baseURL               *base.URL
 	announceData          map[*description.Media]*clientAnnounceDataMedia // record
+	pendingTCPProfile     *headers.TransportProfile
 	setuppedTransport     *SessionTransport
 	axisClientManagedKeys bool
 	backChannelSetupped   bool
@@ -1092,6 +1100,7 @@ func (c *Client) reset() {
 	c.optionsSent = false
 	c.useGetParameter = false
 	c.baseURL = nil
+	c.pendingTCPProfile = nil
 	c.setuppedTransport = nil
 	c.backChannelSetupped = false
 	c.stdChannelSetupped = false
@@ -1123,19 +1132,10 @@ func (c *Client) trySwitchingProtocol() error {
 
 	c.reset()
 
-	c.setuppedTransport = &SessionTransport{
-		Protocol: ProtocolTCP,
-		Profile:  prevProfile,
-	}
-
-	// some Hikvision cameras require a describe before a setup
-	_, _, err := c.doDescribe(c.lastDescribeURL)
-	if err != nil {
-		return err
-	}
+	c.pendingTCPProfile = &prevProfile
 
 	for i, cm := range prevMedias {
-		_, err = c.doSetup(prevBaseURL, cm.media, 0, 0)
+		_, err := c.doSetup(prevBaseURL, cm.media, 0, 0)
 		if err != nil {
 			return err
 		}
@@ -1146,12 +1146,8 @@ func (c *Client) trySwitchingProtocol() error {
 		}
 	}
 
-	_, err = c.doPlay(c.lastRange)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	_, err := c.doPlay(c.lastRange)
+	return err
 }
 
 func (c *Client) startTransportRoutines() {
@@ -1768,6 +1764,35 @@ func (c *Client) doSetup(
 	rtpPort int,
 	rtcpPort int,
 ) (*base.Response, error) {
+	for {
+		res, err := c.doSetupAttempt(baseURL, medi, rtpPort, rtcpPort)
+
+		switch {
+		case errors.Is(err, errClientSetupRetryWithTCP):
+			c.OnTransportSwitch(liberrors.ErrClientSwitchToTCPDueToServer{})
+
+		case errors.Is(err, errClientSetupRetryWithTCPReconnect):
+			c.OnTransportSwitch(liberrors.ErrClientSwitchToTCPDueToServer{})
+
+			profile := c.pendingTCPProfile
+			c.baseURL = baseURL
+			c.reset()
+			c.pendingTCPProfile = profile
+
+		case errors.Is(err, errClientSetupRetryWithAxisKeyMgmt):
+
+		default:
+			return res, err
+		}
+	}
+}
+
+func (c *Client) doSetupAttempt(
+	baseURL *base.URL,
+	medi *description.Media,
+	rtpPort int,
+	rtcpPort int,
+) (*base.Response, error) {
 	err := c.checkState(map[clientState]struct{}{
 		clientStateInitial:   {},
 		clientStatePrePlay:   {},
@@ -1775,6 +1800,17 @@ func (c *Client) doSetup(
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	// Some Hikvision cameras require a DESCRIBE before SETUP on a new connection.
+	if c.pendingTCPProfile != nil && c.nconn == nil && c.lastDescribeURL != nil {
+		profile := c.pendingTCPProfile
+		_, _, err = c.doDescribe(c.lastDescribeURL)
+		// Keep the fallback if DESCRIBE reset the connection while following a redirect.
+		c.pendingTCPProfile = profile
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	err = c.connOpen(baseURL)
@@ -1795,11 +1831,16 @@ func (c *Client) doSetup(
 
 	var protocol Protocol
 
-	// use protocol and secure flag from previous SETUP calls
-	if c.setuppedTransport != nil {
+	switch {
+	case c.setuppedTransport != nil: // use protocol and profile from previous successful SETUP calls
 		protocol = c.setuppedTransport.Protocol
 		th.Profile = c.setuppedTransport.Profile
-	} else {
+
+	case c.pendingTCPProfile != nil: // use TCP and profile from previous unsuccessful SETUP call
+		protocol = ProtocolTCP
+		th.Profile = *c.pendingTCPProfile
+
+	default:
 		// pick protocol
 		switch {
 		case c.Protocol != nil:
@@ -1984,25 +2025,19 @@ func (c *Client) doSetup(
 		return nil, err
 	}
 
-	if res.StatusCode != base.StatusOK {
-		// switch transport automatically
-		if res.StatusCode == base.StatusUnsupportedTransport &&
-			c.setuppedTransport == nil &&
-			c.Protocol == nil {
-			c.OnTransportSwitch(liberrors.ErrClientSwitchToTCPDueToServer{})
-			c.setuppedTransport = &SessionTransport{
-				Protocol: ProtocolTCP,
-				Profile:  th.Profile,
-			}
+	canSwitchToTCP := c.pendingTCPProfile == nil && c.setuppedTransport == nil && c.Protocol == nil
 
-			return c.doSetup(baseURL, medi, 0, 0)
+	if res.StatusCode != base.StatusOK {
+		if res.StatusCode == base.StatusUnsupportedTransport && canSwitchToTCP {
+			c.pendingTCPProfile = &th.Profile
+			return nil, errClientSetupRetryWithTCP
 		}
 
 		if res.StatusCode == base.StatusKeyManagementFailure &&
 			strings.ToLower(res.StatusMessage) == "key management failure" &&
 			!c.axisClientManagedKeys {
 			c.axisClientManagedKeys = true
-			return c.doSetup(baseURL, medi, rtpPort, rtcpPort)
+			return nil, errClientSetupRetryWithAxisKeyMgmt
 		}
 
 		return nil, liberrors.ErrClientBadStatusCode{Code: res.StatusCode, Message: res.StatusMessage}
@@ -2014,33 +2049,13 @@ func (c *Client) doSetup(
 		return nil, liberrors.ErrClientTransportHeaderInvalid{Err: err}
 	}
 
-	switch protocol {
-	case ProtocolUDP, ProtocolUDPMulticast:
-		if thRes.Protocol == headers.TransportProtocolTCP {
-			// switch transport automatically
-			if c.setuppedTransport == nil && c.Protocol == nil {
-				c.OnTransportSwitch(liberrors.ErrClientSwitchToTCPDueToServer{})
-
-				c.baseURL = baseURL
-
-				c.reset()
-
-				c.setuppedTransport = &SessionTransport{
-					Protocol: ProtocolTCP,
-					Profile:  th.Profile,
-				}
-
-				// some Hikvision cameras require a describe before a setup
-				_, _, err = c.doDescribe(c.lastDescribeURL)
-				if err != nil {
-					return nil, err
-				}
-
-				return c.doSetup(baseURL, medi, 0, 0)
-			}
-
-			return nil, liberrors.ErrClientServerRequestedTCP{}
+	if (protocol == ProtocolUDP || protocol == ProtocolUDPMulticast) && thRes.Protocol == headers.TransportProtocolTCP {
+		if canSwitchToTCP {
+			c.pendingTCPProfile = &th.Profile
+			return nil, errClientSetupRetryWithTCPReconnect
 		}
+
+		return nil, liberrors.ErrClientServerRequestedTCP{}
 	}
 
 	switch protocol {
@@ -2265,7 +2280,7 @@ func (c *Client) doSetup(
 				return nil, err
 			}
 
-		case c.lastDescribeDesc.KeyMgmtMikey != nil:
+		case c.lastDescribeDesc != nil && c.lastDescribeDesc.KeyMgmtMikey != nil:
 			srtpInCtx = &srtpcontext.Context{}
 			err = srtpInCtx.FromMIKEY(c.lastDescribeDesc.KeyMgmtMikey)
 			if err != nil {
@@ -2301,6 +2316,7 @@ func (c *Client) doSetup(
 	c.setuppedMedias[medi] = cm
 
 	c.baseURL = baseURL
+	c.pendingTCPProfile = nil
 	c.setuppedTransport = &SessionTransport{
 		Protocol: protocol,
 		Profile:  th.Profile,
