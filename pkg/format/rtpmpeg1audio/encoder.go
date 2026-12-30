@@ -3,6 +3,7 @@ package rtpmpeg1audio
 import (
 	"crypto/rand"
 	"encoding/binary"
+	"fmt"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg1audio"
 	"github.com/pion/rtp"
@@ -12,6 +13,7 @@ const (
 	rtpVersion            = 2
 	defaultPayloadMaxSize = 1450 // 1500 (UDP MTU) - 20 (IP header) - 8 (UDP header) - 12 (RTP header) - 10 (SRTP overhead)
 	payloadType           = 14
+	clockRate             = 90000
 )
 
 func randUint32() (uint32, error) {
@@ -82,43 +84,43 @@ func (e *Encoder) Init() error {
 }
 
 // Encode encodes frames into RTP packets.
-// Frames must contain at least 1 element, each element must contain at least 1 byte.
-// The method might panic otherwise.
+// Frames must contain at least one element, and all frames must have the same sample rate.
 func (e *Encoder) Encode(frames [][]byte) ([]*rtp.Packet, error) {
 	var rets []*rtp.Packet
 	var batch [][]byte
-	timestamp := uint32(0)
+	var batchTimestamp uint32
+	var sampleRate int
+	var samplesSoFar uint64
 
-	for _, frame := range frames {
-		if lenAggregated(batch, frame) <= e.PayloadMaxSize {
-			batch = append(batch, frame)
-		} else {
-			// write current batch
-			if batch != nil {
-				pkts, err := e.writeBatch(batch, timestamp)
-				if err != nil {
-					return nil, err
-				}
-				rets = append(rets, pkts...)
-
-				for _, frame := range batch {
-					var h mpeg1audio.FrameHeader
-					err = h.Unmarshal(frame)
-					if err != nil {
-						return nil, err
-					}
-
-					timestamp += uint32(h.SampleCount())
-				}
-			}
-
-			// initialize new batch
-			batch = [][]byte{frame}
+	for i, frame := range frames {
+		var h mpeg1audio.FrameHeader
+		if err := h.Unmarshal(frame); err != nil {
+			return nil, err
 		}
+
+		if i == 0 {
+			sampleRate = h.SampleRate
+		} else if h.SampleRate != sampleRate {
+			return nil, fmt.Errorf("sample rate mismatch: expected %d, got %d", sampleRate, h.SampleRate)
+		}
+
+		if batch != nil && lenAggregated(batch, frame) > e.PayloadMaxSize {
+			pkts, err := e.writeBatch(batch, batchTimestamp)
+			if err != nil {
+				return nil, err
+			}
+			rets = append(rets, pkts...)
+
+			batch = nil
+			batchTimestamp = uint32(samplesSoFar * clockRate / uint64(sampleRate))
+		}
+
+		batch = append(batch, frame)
+		samplesSoFar += uint64(h.SampleCount())
 	}
 
 	// write last batch
-	pkts, err := e.writeBatch(batch, timestamp)
+	pkts, err := e.writeBatch(batch, batchTimestamp)
 	if err != nil {
 		return nil, err
 	}
