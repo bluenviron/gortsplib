@@ -13,9 +13,12 @@ import (
 // Specification: RTP Payload Format For AV1 (v1.0)
 type AV1 struct {
 	PayloadTyp uint8
-	LevelIdx   *int
-	Profile    *int
-	Tier       *int
+
+	// LevelIdx, Profile and Tier are optional SDP parameters. Each is nil
+	// if omitted; otherwise its value is non-negative.
+	LevelIdx *int
+	Profile  *int
+	Tier     *int
 }
 
 func (f *AV1) unmarshal(ctx *unmarshalContext) error {

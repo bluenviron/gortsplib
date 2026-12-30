@@ -11,8 +11,12 @@ import (
 // Specification: RFC3551
 type G726 struct {
 	PayloadTyp uint8
-	BitRate    int
-	BigEndian  bool
+
+	// BitRate is 16, 24, 32 or 40 kbit/s when read from SDP.
+	BitRate int
+
+	// BigEndian is true for the AAL2 packing order.
+	BigEndian bool
 }
 
 func (f *G726) unmarshal(ctx *unmarshalContext) error {

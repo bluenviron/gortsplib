@@ -16,9 +16,14 @@ import (
 // MPEG4Video is the RTP format for a MPEG-4 Video codec.
 // Specification: RFC6416, section 7.1
 type MPEG4Video struct {
-	PayloadTyp     uint8
+	PayloadTyp uint8
+
+	// ProfileLevelID is non-negative when read from SDP and defaults to 1.
 	ProfileLevelID int
-	Config         []byte
+
+	// Config is non-empty when provided in SDP, or nil if omitted. The
+	// configuration may arrive in-band instead.
+	Config []byte
 
 	mutex sync.RWMutex
 }

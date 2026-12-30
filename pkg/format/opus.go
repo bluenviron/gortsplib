@@ -14,7 +14,11 @@ import (
 // Specification: RFC7587
 // Specification: Multiopus in libwebrtc
 type Opus struct {
-	PayloadTyp   uint8
+	PayloadTyp uint8
+
+	// ChannelCount is positive when read from SDP. For Opus it reflects the
+	// sender's sprop-stereo hint (2 if set to 1, otherwise 1), not the
+	// channel count of each packet. For Multiopus it comes from rtpmap.
 	ChannelCount int
 }
 

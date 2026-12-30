@@ -92,7 +92,8 @@ type unmarshalContext struct {
 type Format interface {
 	unmarshal(ctx *unmarshalContext) error
 
-	// ClockRate returns the clock rate.
+	// ClockRate returns the RTP clock rate in Hz. It is positive for concrete
+	// formats returned by Unmarshal. Generic can return zero if the rate is unknown.
 	ClockRate() int
 
 	// PayloadType returns the payload type.
@@ -111,7 +112,11 @@ type Format interface {
 	Codec() string
 }
 
-// Unmarshal decodes a format from a media description.
+// Unmarshal decodes a format from a media description. If no concrete format
+// matches the SDP, it attempts to decode it as Generic. If a concrete format
+// matches but its parameters cannot be decoded, Unmarshal returns an error.
+// The field guarantees documented for SDP do not apply to manually constructed
+// or subsequently modified values.
 func Unmarshal(md *sdp.MediaDescription, payloadTypeStr string) (Format, error) {
 	mediaType := md.MediaName.Media
 	payloadTypeStr = replaceSmartPayloadType(payloadTypeStr, md.Attributes)

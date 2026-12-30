@@ -54,3 +54,25 @@ func TestMPEG4AudioDecEncoder(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, [][]byte{{0x01, 0x02, 0x03, 0x04}}, byts)
 }
+
+func TestMPEG4AudioUnmarshalAULengths(t *testing.T) {
+	const rtpmap = "mpeg4-generic/48000/2"
+
+	// The AU index fields can be omitted, and channel layout can be signaled separately by a PCE.
+	f, err := unmarshalFormatWithAttributes("audio", rtpmap, "config=1180; sizelength=64")
+	require.NoError(t, err)
+	audio := f.(*format.MPEG4Audio)
+	require.Equal(t, 64, audio.SizeLength)
+	require.Zero(t, audio.IndexLength)
+	require.Zero(t, audio.IndexDeltaLength)
+	require.Zero(t, audio.Config.ChannelConfig)
+
+	_, err = unmarshalFormatWithAttributes("audio", rtpmap, "config=1190; sizelength=65")
+	require.ErrorContains(t, err, "invalid AAC SizeLength")
+
+	_, err = unmarshalFormatWithAttributes("audio", rtpmap, "config=1190; sizelength=13; indexlength=65")
+	require.ErrorContains(t, err, "invalid AAC IndexLength")
+
+	_, err = unmarshalFormatWithAttributes("audio", rtpmap, "config=1190; sizelength=13; indexdeltalength=65")
+	require.ErrorContains(t, err, "invalid AAC IndexDeltaLength")
+}

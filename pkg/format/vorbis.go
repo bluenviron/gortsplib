@@ -12,9 +12,14 @@ import (
 // Vorbis is the RTP format for the Vorbis codec.
 // Specification: RFC5215
 type Vorbis struct {
-	PayloadTyp    uint8
-	SampleRate    int
-	ChannelCount  int
+	PayloadTyp uint8
+
+	// SampleRate and ChannelCount are positive when read from SDP.
+	SampleRate   int
+	ChannelCount int
+
+	// Configuration is the non-empty, base64-decoded configuration from
+	// SDP. The contents are not parsed here; updates may arrive in-band.
 	Configuration []byte
 }
 
@@ -42,7 +47,7 @@ func (f *Vorbis) unmarshal(ctx *unmarshalContext) error {
 		if key == "configuration" {
 			var conf []byte
 			conf, err = base64.StdEncoding.DecodeString(val)
-			if err != nil {
+			if err != nil || len(conf) == 0 {
 				return fmt.Errorf("invalid config: %v", val)
 			}
 

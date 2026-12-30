@@ -11,8 +11,12 @@ import (
 // Specification: RFC5574
 type Speex struct {
 	PayloadTyp uint8
+
+	// SampleRate is positive when read from SDP.
 	SampleRate int
-	VBR        *bool
+
+	// VBR is nil if the optional vbr parameter is omitted from SDP.
+	VBR *bool
 }
 
 func (f *Speex) unmarshal(ctx *unmarshalContext) error {

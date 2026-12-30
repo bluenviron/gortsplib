@@ -56,10 +56,16 @@ func findClockRate(payloadType uint8, rtpMap string, isApplication bool) (int, e
 // Generic is a generic RTP format.
 type Generic struct {
 	PayloadTyp uint8
-	RTPMa      string
-	FMT        map[string]string
 
-	// clock rate of the format. Filled when calling Init().
+	// RTPMa is the SDP rtpmap value for this payload type, or empty if absent.
+	RTPMa string
+
+	// FMT holds the parsed SDP format parameters, with lowercase keys. It
+	// can be nil when there is no fmtp attribute for this payload type.
+	FMT map[string]string
+
+	// ClockRat is set by Unmarshal or Init from the static payload type or
+	// RTPMa. It may be zero when there is no usable clock rate.
 	ClockRat int
 }
 
