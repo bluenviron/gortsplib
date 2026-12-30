@@ -45,10 +45,10 @@ func main() {
 	// create a description that contains a MPEG-4 Audio format
 	forma := &format.MPEG4Audio{
 		PayloadTyp: 96,
-		Config: &mpeg4audio.Config{
-			Type:         mpeg4audio.ObjectTypeAACLC,
-			SampleRate:   48000,
-			ChannelCount: 1,
+		Config: &mpeg4audio.AudioSpecificConfig{
+			Type:          mpeg4audio.ObjectTypeAACLC,
+			SampleRate:    48000,
+			ChannelConfig: 1,
 		},
 		SizeLength:       13,
 		IndexLength:      3,
