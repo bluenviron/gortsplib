@@ -58,6 +58,10 @@ type Encoder struct {
 	// It defaults to 1450.
 	PayloadMaxSize int
 
+	// duration of an access unit, in clock rate units (optional).
+	// It defaults to 1024.
+	AUDuration int
+
 	sequenceNumber uint16
 }
 
@@ -79,6 +83,9 @@ func (e *Encoder) Init() error {
 	}
 	if e.PayloadMaxSize == 0 {
 		e.PayloadMaxSize = defaultPayloadMaxSize
+	}
+	if e.AUDuration == 0 {
+		e.AUDuration = mpeg4audio.SamplesPerAccessUnit
 	}
 
 	e.sequenceNumber = *e.InitialSequenceNumber
@@ -106,7 +113,7 @@ func (e *Encoder) Encode(aus [][]byte) ([]*rtp.Packet, error) {
 					return nil, err
 				}
 				rets = append(rets, pkts...)
-				timestamp += uint32(len(batch)) * mpeg4audio.SamplesPerAccessUnit
+				timestamp += uint32(len(batch) * e.AUDuration)
 			}
 
 			// initialize new batch

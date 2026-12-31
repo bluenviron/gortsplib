@@ -23,6 +23,10 @@ type MPEG4Audio struct {
 	SizeLength       int
 	IndexLength      int
 	IndexDeltaLength int
+
+	// clock rate of RTP timestamps (optional).
+	// It defaults to Config.SampleRate.
+	RTPClockRate int
 }
 
 func (f *MPEG4Audio) unmarshal(ctx *unmarshalContext) error {
@@ -91,6 +95,12 @@ func (f *MPEG4Audio) unmarshal(ctx *unmarshalContext) error {
 		return fmt.Errorf("sizelength is missing")
 	}
 
+	// with HE-AAC, SampleRate is the core sample rate, that is half the output one.
+	// Some encoders, like FFmpeg, use the output sample rate as clock rate.
+	if clockRate, _, _ := strings.Cut(ctx.clock, "/"); clockRate == strconv.Itoa(f.Config.SampleRate*2) {
+		f.RTPClockRate = f.Config.SampleRate * 2
+	}
+
 	return nil
 }
 
@@ -103,6 +113,9 @@ func (f *MPEG4Audio) Codec() string {
 
 // ClockRate implements Format.
 func (f *MPEG4Audio) ClockRate() int {
+	if f.RTPClockRate != 0 {
+		return f.RTPClockRate
+	}
 	return f.Config.SampleRate
 }
 
@@ -113,11 +126,6 @@ func (f *MPEG4Audio) PayloadType() uint8 {
 
 // RTPMap implements Format.
 func (f *MPEG4Audio) RTPMap() string {
-	sampleRate := f.Config.SampleRate
-	if f.Config.ExtensionSampleRate != 0 {
-		sampleRate = f.Config.ExtensionSampleRate
-	}
-
 	var channelCount int
 
 	switch {
@@ -134,7 +142,7 @@ func (f *MPEG4Audio) RTPMap() string {
 		channelCount = 1
 	}
 
-	return "mpeg4-generic/" + strconv.FormatInt(int64(sampleRate), 10) +
+	return "mpeg4-generic/" + strconv.FormatInt(int64(f.ClockRate()), 10) +
 		"/" + strconv.FormatInt(int64(channelCount), 10)
 }
 
@@ -201,6 +209,10 @@ func (f *MPEG4Audio) CreateEncoder() (*rtpmpeg4audio.Encoder, error) {
 		SizeLength:       f.SizeLength,
 		IndexLength:      f.IndexLength,
 		IndexDeltaLength: f.IndexDeltaLength,
+	}
+
+	if f.RTPClockRate != 0 {
+		e.AUDuration = mpeg4audio.SamplesPerAccessUnit * f.RTPClockRate / f.Config.SampleRate
 	}
 
 	err := e.Init()
