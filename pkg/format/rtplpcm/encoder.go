@@ -3,6 +3,7 @@ package rtplpcm
 import (
 	"crypto/rand"
 	"encoding/binary"
+	"fmt"
 
 	"github.com/pion/rtp"
 )
@@ -52,6 +53,23 @@ type Encoder struct {
 
 // Init initializes the encoder.
 func (e *Encoder) Init() error {
+	if e.BitDepth <= 0 || (e.BitDepth%8) != 0 {
+		return fmt.Errorf("invalid bit depth: %d", e.BitDepth)
+	}
+
+	if e.ChannelCount <= 0 {
+		return fmt.Errorf("invalid channel count: %d", e.ChannelCount)
+	}
+
+	if e.PayloadMaxSize == 0 {
+		e.PayloadMaxSize = defaultPayloadMaxSize
+	}
+
+	bytesPerSample := e.BitDepth / 8
+	if e.ChannelCount > e.PayloadMaxSize/bytesPerSample {
+		return fmt.Errorf("maximum payload size (%d) cannot fit one sample frame", e.PayloadMaxSize)
+	}
+
 	if e.SSRC == nil {
 		v, err := randUint32()
 		if err != nil {
@@ -59,6 +77,7 @@ func (e *Encoder) Init() error {
 		}
 		e.SSRC = &v
 	}
+
 	if e.InitialSequenceNumber == nil {
 		v, err := randUint32()
 		if err != nil {
@@ -66,12 +85,9 @@ func (e *Encoder) Init() error {
 		}
 		e.InitialSequenceNumber = new(uint16(v))
 	}
-	if e.PayloadMaxSize == 0 {
-		e.PayloadMaxSize = defaultPayloadMaxSize
-	}
 
 	e.sequenceNumber = *e.InitialSequenceNumber
-	e.sampleSize = e.BitDepth * e.ChannelCount / 8
+	e.sampleSize = bytesPerSample * e.ChannelCount
 	e.maxPayloadSize = (e.PayloadMaxSize / e.sampleSize) * e.sampleSize
 	return nil
 }
